@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"better-cpa/internal/plugin/web"
 )
 
 const (
@@ -109,7 +111,7 @@ func handleManagement(req managementRequest) managementResponse {
 				"Content-Type":            {"text/html; charset=utf-8"},
 				"Cache-Control":           {"no-store"},
 				"X-Content-Type-Options":  {"nosniff"},
-				"Content-Security-Policy": {"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"},
+				"Content-Security-Policy": {web.CSP},
 			},
 			Body: uiHTML,
 		}

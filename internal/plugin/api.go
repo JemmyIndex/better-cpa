@@ -1,24 +1,13 @@
 package plugin
 
 import (
-	"bytes"
-	_ "embed"
 	"encoding/json"
 	"strings"
+
+	"better-cpa/internal/plugin/web"
 )
 
-//go:embed web/ui.html
-var html []byte
-
-//go:embed web/app.js
-var js []byte
-
-//go:embed web/parse.js
-var parser []byte
-
-//go:embed web/style.css
-var css []byte
-var uiHTML = bytes.ReplaceAll(bytes.ReplaceAll(bytes.ReplaceAll(html, []byte("/*CSS*/"), css), []byte("/*PARSE*/"), parser), []byte("/*JS*/"), js)
+var uiHTML = web.Page(false)
 
 var routes = []route{
 	{"GET", "/state", "账户与巡检记录", view},

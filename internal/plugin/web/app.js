@@ -1,6 +1,41 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const base = "/v0/management/plugins/better-cpa/", oauth = "/v8/management/oauth/";
+const panelSession = document.body.hasAttribute("data-panel-session");
+const gateway = "/better-cpa-session/";
+const loginHint = "请登录 CPA 管理面板，在侧栏重新打开 Better CPA。";
+let session = "", opening;
+function sessionLabel(text, connected=false) {
+  $("session").textContent = text;
+  $("session").className = connected ? "badge normal" : "badge";
+}
+async function openSession() {
+  if (window.parent === window) throw Error(loginHint);
+  const r = await fetch(gateway+"open", {
+    method:"POST", credentials:"same-origin", cache:"no-store", redirect:"error",
+    headers:{"X-Better-CPA":"open"}
+  });
+  if (!r.ok) throw Error(loginHint);
+  const data = await r.json();
+  if (!/^[a-f0-9]{64}$/.test(data.session || "")) throw Error(loginHint);
+  session = data.session;
+  sessionLabel("已连接 · 服务器密钥",true);
+}
+if (panelSession) {
+  $("key").remove();
+  $("session").hidden = false;
+  sessionLabel("正在连接面板…");
+  window.addEventListener("pagehide",()=>{
+    if (!session) return;
+    const token = session;
+    session = "";
+    fetch(gateway+"close", {method:"POST", credentials:"omit", keepalive:true,
+      redirect:"error", headers:{Authorization:"BetterCPA "+token}}).catch(()=>{});
+  });
+} else {
+  $("key").hidden = false;
+  $("refresh").textContent = "连接 / 刷新";
+}
 let current, rows = [], polling, flow, dirty = false, sequence = 0;
 function notice(message, warn = false) {
   $("message").textContent = message;
@@ -9,14 +44,29 @@ function notice(message, warn = false) {
 }
 async function api(path, data, method = data ? "POST" : "GET") {
   const headers = {"Content-Type":"application/json"};
-  if ($("key").value.trim()) headers.Authorization = "Bearer " + $("key").value.trim();
-  const response = await fetch(path.startsWith("/") ? path : base + path, {
-    method, headers, credentials:"same-origin", redirect:"error", cache:"no-store",
+  let target = path.startsWith("/") ? path : base + path;
+  if (panelSession) {
+    if (!session) {
+      opening ??= openSession().catch(e=>{sessionLabel("面板未连接");throw e;}).finally(()=>{opening=null;});
+      await opening;
+    }
+    headers.Authorization = "BetterCPA " + session;
+    target = gateway + target.slice(1);
+  } else if ($("key").value.trim()) headers.Authorization = "Bearer " + $("key").value.trim();
+  const response = await fetch(target, {
+    method, headers, credentials:panelSession?"omit":"same-origin", redirect:"error", cache:"no-store",
     body: data ? JSON.stringify(data) : undefined
   });
   const r = await response.json().catch(() => null);
   if (!response.ok || !r) {
-    if (response.status === 401 || response.status === 403) throw Error("请输入有效的 CPA 管理密钥。");
+    if (response.status === 401 || response.status === 403) {
+      if (panelSession) {
+        session = "";
+        sessionLabel("会话已失效");
+        throw Error(loginHint);
+      }
+      throw Error("请输入有效的 CPA 管理密钥。");
+    }
     if (path === "import" && r?.failed_index) {
       $("previewText").textContent = "第 " + r.failed_index + " 条写入失败，请仅重试未保存项。已保存文件\n" + r.imported.join("\n");
     }
@@ -127,7 +177,7 @@ for (const b of document.querySelectorAll("[data-tab]")) b.onclick=()=>{
   document.querySelectorAll("[data-tab]").forEach(t=>t.classList.toggle("selected",t===b));
 };
 $("search").oninput=renderAccounts;
-$("key").onkeydown=e=>{if(e.key==="Enter")$("refresh").click();};
+if (!panelSession) $("key").onkeydown=e=>{if(e.key==="Enter")$("refresh").click();};
 action("refresh",async()=>{notice("");await refresh();});
 for (const id of ["active","inactive","activeMin","inactiveMin","model"]) $(id).oninput=()=>dirty=true;
 action("save",async()=>{

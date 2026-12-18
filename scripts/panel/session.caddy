@@ -1,0 +1,34 @@
+@betterPanelUI {
+    method GET HEAD
+    path /v0/resource/plugins/better-cpa/ui
+}
+handle @betterPanelUI {
+    route {
+        header X-Frame-Options "SAMEORIGIN"
+        reverse_proxy unix//run/better-cpa-session.sock {
+            header_up Host {host}
+            header_up -Cookie
+        }
+    }
+}
+@betterPanelList {
+    method GET
+    path /v8/management/plugins /v0/management/plugins
+    header Sec-Fetch-Site same-origin
+    header Sec-Fetch-Dest empty
+}
+handle @betterPanelList {
+    reverse_proxy unix//run/better-cpa-session.sock 127.0.0.1:8317 {
+        lb_policy first
+        fail_duration 5s
+        lb_try_duration 1s
+        header_up Host {host}
+        header_up -Cookie
+    }
+}
+@betterSession path /better-cpa-session/*
+handle @betterSession {
+    reverse_proxy unix//run/better-cpa-session.sock {
+        header_up Host {host}
+    }
+}

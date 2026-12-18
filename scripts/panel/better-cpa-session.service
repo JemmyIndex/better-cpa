@@ -1,0 +1,25 @@
+[Unit]
+Description=Better CPA panel session
+Requires=better-cpa-session.socket
+After=better-cpa-session.socket
+
+[Service]
+ExecStart=/usr/local/bin/better-cpa-session
+DynamicUser=yes
+LoadCredential=management:/var/lib/cliproxyapi/management-key
+Environment=BETTER_CPA_KEY_FILE=%d/management
+Environment=BETTER_CPA_PANEL_HOST=panel.example.org
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+LimitCORE=0
+Restart=on-failure
+RestartSec=2s

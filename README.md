@@ -1,6 +1,6 @@
 # Better CPA 0.1.0
 
-独立的 CLIProxyAPI 插件，适用于提供 v0 插件管理接口和 v8 OAuth 接口的 CPA。以 CLIProxyAPI 源码 4bcc50d 核对协议，未对真实服务做端到端验证。无需同时安装 Candy 或 Credential Importer。
+独立的 CLIProxyAPI 插件，适用于提供 v0 插件管理接口和 v8 OAuth 接口的 CPA。无需同时安装 Candy 或 Credential Importer。
 
 ## 安装
 
@@ -16,8 +16,19 @@ plugins:
       enabled: true
 ```
 
-3. 启动 CPA，在管理面板的插件菜单打开 Better CPA。若当前面板没有转发管理会话，在右上角输入 CPA 管理密钥后点「连接 / 刷新」。浏览器不会把管理密钥写入本地存储。访问远程管理页面时请使用 HTTPS。
+3. 启动 CPA，在管理面板的插件菜单打开 Better CPA。配置下方的面板会话服务后，页面会自动连接。独立模式可在右上角输入 CPA 管理密钥后点「连接 / 刷新」。Better CPA 不会把管理密钥写入浏览器存储。访问远程管理页面时请使用 HTTPS。
 4. 首次使用建议关闭定时任务，取消「立即检查时同步启停」，选择账号支持的模型并保存。点击「立即检查」会检查对应组内的全部 Codex OAuth 账号并消耗额度。
+
+## 复用面板登录
+
+可选的 Linux 会话服务兼容 Better CPA 0.1.0，适用于同一 HTTPS 域名下的 CPAMC、Caddy 和本机 CPA。它提供内嵌页面，复用服务器已有的管理密钥，无需替换插件库。用户仍需登录 CPAMC。插件不会读取主面板的浏览器存储，也不改变主面板的记住密码设置。
+
+1. 在源码目录执行 `CGO_ENABLED=0 go build -trimpath -o better-cpa-session ./cmd/panel-session`，将产物安装为 `/usr/local/bin/better-cpa-session`。示例使用本机 HTTP 端口 8317。
+2. 将 `scripts/panel/` 下的 service 和 socket 文件复制到 `/etc/systemd/system/`。把 service 的 `panel.example.org` 改为面板域名，核对 `LoadCredential` 指向受保护的管理密钥文件，并将 socket 的组设为 Caddy 的运行组。密钥只写入服务器上的密钥文件。
+3. 执行 `systemctl daemon-reload` 和 `systemctl enable --now better-cpa-session.socket`。备份当前 Caddy 配置，把 `scripts/panel/session.caddy` 的规则放到对应 HTTPS 站点内，置于通用管理接口和插件页面规则之前。移除旧规则中重复的 Better CPA 页面路径。验证 Caddy 配置后重载。
+4. 重新打开管理面板，点击 Better CPA，确认出现「已连接 · 服务器密钥」。如出现登录提示，请确认浏览器允许同源 Cookie，CPAMC 使用相同的管理密钥，并在进入插件页时通过同源请求获取插件列表。
+
+只有 CPA 成功验证插件列表请求，且请求密钥与服务器配置一致时，服务器才签发 30 秒有效的一次性 HttpOnly Cookie。页面兑换的会话仅在内存中使用，限 Better CPA 操作和所需的 OAuth 接口。离开页面时浏览器会尝试注销会话，最长有效期为 8 小时。密钥轮换后需重启会话服务和其他使用 systemd 凭据的服务。重启会话服务会撤销所有插件会话。请只在面板同源部署可信代码，并避免记录认证头和 Cookie。
 
 ## 配置自动启停
 

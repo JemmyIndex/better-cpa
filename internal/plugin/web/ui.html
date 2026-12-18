@@ -3,7 +3,7 @@
 <title>Better CPA</title><style>/*CSS*/</style></head>
 <body><main>
 <header><div class="brand"><svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#107761"/><path d="M10 11h14a5 5 0 010 10H15m-5 8h15a5 5 0 000-10H15" stroke="white" stroke-width="3" fill="none" stroke-linecap="round"/></svg><h1>Better CPA</h1></div>
-<div class="line"><input id="key" type="password" autocomplete="off" placeholder="CPA 管理密钥 · 仅本页" aria-label="CPA 管理密钥"><button id="refresh">连接 / 刷新</button></div></header>
+<div class="line"><span id="session" class="badge" hidden></span><input id="key" type="password" autocomplete="off" placeholder="CPA 管理密钥 · 仅本页" aria-label="CPA 管理密钥" hidden><button id="refresh">刷新</button></div></header>
 <nav><button data-tab="dashboard" class="selected">账号巡检</button><button data-tab="importer">凭证导入</button><button data-tab="linker">账号关联</button></nav>
 <div role="status" id="message" hidden></div>
 <section id="dashboard">

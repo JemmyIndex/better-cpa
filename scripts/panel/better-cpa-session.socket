@@ -1,0 +1,11 @@
+[Unit]
+Description=Better CPA panel socket
+
+[Socket]
+ListenStream=/run/better-cpa-session.sock
+SocketGroup=caddy
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

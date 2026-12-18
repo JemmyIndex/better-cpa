@@ -1,4 +1,5 @@
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 :root{color-scheme:light dark;--bg:#f5f7f9;--paper:#fff;--ink:#18272d;--muted:#62717c;--edge:#dce4e8;--green:#097155;--soft:#e1f5ec;--warn:#ad462a;--tint:#fff0e7}
 @media(prefers-color-scheme:dark){:root{--bg:#11181c;--paper:#1b252b;--ink:#edf5f6;--muted:#a9bbc4;--edge:#34464d;--green:#73dbba;--soft:#1b4239;--warn:#ffb599;--tint:#4a322a}}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif}
