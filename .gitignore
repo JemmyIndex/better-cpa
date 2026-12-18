@@ -1,0 +1,9 @@
+/dist/
+/plugins/
+/auths/
+.env
+.env.*
+*.key
+*.pem
+better-cpa-state.json
+__pycache__/

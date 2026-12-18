@@ -1,0 +1,304 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"better-cpa/internal/fingerprint"
+)
+
+type plan struct {
+	On      bool      `json:"on"`
+	Minutes int       `json:"minutes"`
+	Next    time.Time `json:"next,omitzero"`
+}
+type config struct {
+	Model    string `json:"model"`
+	Active   plan   `json:"active"`
+	Inactive plan   `json:"inactive"`
+}
+
+var models = append(fingerprint.ModelIDs(), "gpt-6.1-sol", "deepseek-flash")
+
+func (c config) valid() bool {
+	return slices.Contains(models, c.Model) && c.Active.Minutes >= 1 && c.Active.Minutes <= 10080 && c.Inactive.Minutes >= 1 && c.Inactive.Minutes <= 10080
+}
+
+type report struct {
+	Group    string    `json:"group"`
+	Apply    bool      `json:"apply"`
+	Done     int       `json:"done"`
+	Total    int       `json:"total"`
+	Started  time.Time `json:"started,omitzero"`
+	Finished time.Time `json:"finished,omitzero"`
+	Error    string    `json:"error,omitempty"`
+}
+type snapshot struct {
+	Config  config               `json:"config"`
+	History map[string][]finding `json:"history"`
+	Links   map[string]string    `json:"links"`
+	Report  report               `json:"report"`
+}
+
+var (
+	mu              sync.Mutex
+	lifecycle       sync.Mutex
+	tasks           sync.WaitGroup
+	timer           *time.Timer
+	stop            context.CancelFunc
+	online, invalid bool
+	storageError    string
+	stateFile       = "plugins/better-cpa-state.json"
+	state           snapshot
+)
+
+func start() {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	if online {
+		return
+	}
+	if path := os.Getenv("BETTER_CPA_STATE_FILE"); path != "" {
+		stateFile = path
+	}
+	online = true
+	state = snapshot{Config: config{Model: "gpt-5.4", Active: plan{Minutes: 60}, Inactive: plan{Minutes: 240}}, History: map[string][]finding{}, Links: map[string]string{}}
+	data, err := os.ReadFile(stateFile)
+	invalid = false
+	storageError = ""
+	if !errors.Is(err, os.ErrNotExist) {
+		var s snapshot
+		if err != nil || json.Unmarshal(data, &s) != nil || !s.Config.valid() || s.History == nil || s.Links == nil {
+			invalid = true
+			storageError = "无法读取状态文件，已暂停定时任务和写入"
+			return
+		}
+		state = s
+		if !s.Report.Started.IsZero() && s.Report.Finished.IsZero() {
+			state.Report.Error = "上次巡检中断"
+			state.Report.Finished = time.Now().UTC()
+		}
+	}
+	arm()
+}
+
+func Quiesce() {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	mu.Lock()
+	online = false
+	disarm()
+	if stop != nil {
+		stop()
+	}
+	mu.Unlock()
+	tasks.Wait()
+}
+
+func persist() bool {
+	if invalid {
+		return false
+	}
+	storageError = "无法保存状态，请检查目录权限"
+	dir := filepath.Dir(stateFile)
+	if os.MkdirAll(dir, 0700) != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".better-*.tmp")
+	if err != nil {
+		return false
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(state)
+	if f.Close() != nil || err != nil || os.Rename(f.Name(), stateFile) != nil {
+		return false
+	}
+	storageError = ""
+	return true
+}
+
+func disarm() {
+	if timer != nil {
+		timer.Stop()
+		timer = nil
+	}
+}
+
+// One timer selects the earlier deadline. Only the group just completed
+// advances its own deadline, so a slow sweep cannot starve the other group.
+func arm() {
+	disarm()
+	if !online || invalid || stop != nil {
+		return
+	}
+	c := state.Config
+	group, p := "active", c.Active
+	if c.Inactive.On && (!p.On || c.Inactive.Next.Before(p.Next)) {
+		group, p = "inactive", c.Inactive
+	}
+	if !p.On {
+		return
+	}
+	var t *time.Timer
+	t = time.AfterFunc(max(time.Second, time.Until(p.Next)), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if timer == t && online && stop == nil {
+			queue(group, true, true)
+		}
+	})
+	timer = t
+}
+
+func schedule(req managementRequest) managementResponse {
+	var c config
+	if json.Unmarshal(req.Body, &c) != nil || !c.valid() {
+		return jsonError(400, "请设置参考模型和 1 至 10080 分钟的间隔")
+	}
+	if c.Active.On || c.Inactive.On {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := verifyHost(ctx); err != nil {
+			return jsonError(400, err.Error())
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !online || stop != nil {
+		return jsonError(409, "请先结束当前巡检")
+	}
+	old := state.Config
+	next := func(p, prev plan) time.Time {
+		if !p.On {
+			return time.Time{}
+		}
+		if prev.On && p.Minutes == prev.Minutes {
+			return prev.Next
+		}
+		return time.Now().UTC().Add(time.Duration(p.Minutes) * time.Minute)
+	}
+	c.Active.Next = next(c.Active, old.Active)
+	c.Inactive.Next = next(c.Inactive, old.Inactive)
+	state.Config = c
+	if !persist() {
+		state.Config = old
+		return jsonError(500, storageError)
+	}
+	arm()
+	return jsonResponse(200, c)
+}
+
+func run(req managementRequest) managementResponse {
+	var r struct {
+		Group string `json:"group"`
+		Apply bool   `json:"apply"`
+	}
+	if json.Unmarshal(req.Body, &r) != nil || (r.Group != "active" && r.Group != "inactive") {
+		return jsonError(400, "无效巡检组")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !online || stop != nil {
+		return jsonError(409, "无法重复启动巡检")
+	}
+	if invalid {
+		return jsonError(500, storageError)
+	}
+	queue(r.Group, r.Apply, false)
+	return jsonResponse(202, map[string]bool{"started": true})
+}
+
+func queue(group string, apply, scheduled bool) {
+	disarm()
+	ctx, cancel := context.WithCancel(context.Background())
+	stop = cancel
+	state.Report = report{Group: group, Apply: apply, Started: time.Now().UTC()}
+	tasks.Add(1)
+	go sweep(ctx, group, state.Config.Model, apply, scheduled)
+}
+
+func needsChange(disabled bool, verdict string) bool {
+	return disabled && verdict == "normal" || !disabled && verdict == "risk"
+}
+
+func sweep(ctx context.Context, group, model string, apply, scheduled bool) {
+	defer tasks.Done()
+	failure := ""
+	defer func() {
+		if recover() != nil {
+			failure = "巡检内部错误"
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil {
+			failure = "巡检已停止"
+		}
+		stop()
+		stop = nil
+		now := time.Now().UTC()
+		state.Report.Finished = now
+		state.Report.Error = failure
+		if scheduled {
+			p := &state.Config.Active
+			if group == "inactive" {
+				p = &state.Config.Inactive
+			}
+			p.Next = now.Add(time.Duration(p.Minutes) * time.Minute)
+		}
+		persist()
+		arm()
+	}()
+	if apply {
+		if err := verifyHost(ctx); err != nil {
+			failure = err.Error()
+			return
+		}
+	}
+	auths, err := list()
+	if err != nil {
+		failure = err.Error()
+		return
+	}
+	selected := slices.DeleteFunc(auths, func(a credential) bool { return a.Disabled != (group == "inactive") })
+	mu.Lock()
+	state.Report.Total = len(selected)
+	ready := persist()
+	mu.Unlock()
+	if !ready {
+		failure = "无法保存巡检记录"
+		return
+	}
+	for _, a := range selected {
+		if ctx.Err() != nil {
+			return
+		}
+		r := inspect(ctx, &a, model)
+		if ctx.Err() != nil {
+			return
+		}
+		if needsChange(a.Disabled, r.Verdict) {
+			r.Action = "仅检测"
+			if apply {
+				r.Action = change(ctx, a)
+			}
+		}
+		mu.Lock()
+		hist := append(state.History[a.ID], r)
+		state.History[a.ID] = hist[max(0, len(hist)-20):]
+		state.Report.Done++
+		ok := persist()
+		mu.Unlock()
+		if !ok {
+			failure = "无法写入记录，已终止后续巡检"
+			return
+		}
+	}
+}

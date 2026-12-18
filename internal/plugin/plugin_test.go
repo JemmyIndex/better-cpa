@@ -1,0 +1,260 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"better-cpa/internal/fingerprint"
+)
+
+func setup(t *testing.T) {
+	t.Helper()
+	t.Setenv("BETTER_CPA_STATE_FILE", filepath.Join(t.TempDir(), "state.json"))
+	t.Setenv("BETTER_CPA_KEY_FILE", "")
+	t.Setenv("BETTER_CPA_MANAGEMENT_KEY", "test-key")
+	start()
+	t.Cleanup(func() { Quiesce(); host = nil })
+}
+
+func TestImporter(t *testing.T) {
+	saved := 0
+	stub := func(method string, req any) (json.RawMessage, error) {
+		if method != "host.auth.save" {
+			t.Fatal(method)
+		}
+		saved++
+		if saved == 2 {
+			return nil, errors.New("secret-value")
+		}
+		return json.RawMessage(`{"name":"saved.json"}`), nil
+	}
+	for _, write := range []bool{false, true} {
+		raw, _ := json.Marshal(splitRequest{Text: `header [{"type":"codex","access_token":"secret-value"},{"skip":1}] {"type":"codex"}`, Import: write})
+		res := split(raw, stub)
+		var parsed splitResult
+		if json.Unmarshal(res.Body, &parsed) != nil || parsed.Count != 2 || len(parsed.Skipped) != 1 || strings.Contains(string(res.Body), "secret-value") {
+			t.Fatal("invalid summary")
+		}
+		if !write && (saved != 0 || res.StatusCode != 200) {
+			t.Fatal("preview wrote files")
+		}
+		if write && (res.StatusCode != 502 || parsed.FailedIndex != 3 || len(parsed.Imported) != 1) {
+			t.Fatal("partial failure not reported")
+		}
+	}
+}
+
+func TestDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		http int
+		want string
+	}{
+		{"subscription_sharing_user_not_eligible", 403, "risk"},
+		{"subscription_sharing_user_not_eligible", 429, "unknown"},
+		{"subscription_sharing_invalid_user", 401, "unknown"},
+		{"subscription_sharing_usage_limit_exceeded", 429, "unknown"},
+		{"unrelated", 403, "unknown"},
+	} {
+		got, _ := siwc(responseBody{}, &EnvelopeError{HTTPStatus: tc.http, Message: `{"error":{"code":"` + tc.code + `"}}`})
+		if got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	if v, _ := siwc(responseBody{}, errors.New("subscription_sharing_user_not_eligible")); v != "unknown" {
+		t.Fatal(v)
+	}
+	p := .99
+	attr := &fingerprint.Attribution{Prediction: "gpt-6-astra", Used: 3, Probability: &p}
+	if v, _ := classify("gpt-6.1-sol", attr); v != "normal" {
+		t.Fatal(v)
+	}
+	if v, _ := classify("gpt-5.4", attr); v != "risk" {
+		t.Fatal(v)
+	}
+	p = .89
+	if v, _ := classify("gpt-5.4", attr); v != "unknown" {
+		t.Fatal(v)
+	}
+	p = 1
+	attr.Used = 2
+	if v, _ := classify("gpt-5.4", attr); v != "unknown" {
+		t.Fatal(v)
+	}
+	for _, disabled := range []bool{true, false} {
+		if needsChange(disabled, "unknown") || needsChange(disabled, "normal") != disabled || needsChange(disabled, "risk") == disabled {
+			t.Fatal(disabled)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBothGroups(t *testing.T) {
+	setup(t)
+	var patches, probes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Error("missing auth")
+		}
+		switch r.URL.Path {
+		case "/v0/management/plugins":
+			io.WriteString(w, `{"plugins":[{"id":"better-cpa","registered":true}]}`)
+		case "/v0/management/auth-files/status":
+			var patch struct {
+				Name     string
+				Disabled bool
+				Index    string `json:"auth_index"`
+			}
+			if r.Method != "PATCH" || json.NewDecoder(r.Body).Decode(&patch) != nil || patch.Index != patch.Name || patch.Disabled != (patch.Name == "a") {
+				t.Error("wrong target")
+			}
+			patches.Add(1)
+			json.NewEncoder(w).Encode(map[string]bool{"disabled": patch.Disabled})
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("BETTER_CPA_PORT", strings.Split(server.URL, ":")[2])
+	prev := diagnosticClient
+	defer func() { diagnosticClient = prev }()
+	diagnosticClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer test-inner" || patches.Load() != 1 {
+			t.Error("wrong inactive route or premature change")
+		}
+		probes.Add(1)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{}}\n"))}, nil
+	})}
+	host = func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[{"id":"a","auth_index":"a","provider":"codex","email":"sample@example.org"},{"id":"b","auth_index":"b","type":"codex","disabled":true},{"id":"other","auth_index":"x","type":"claude"}]}`), nil
+		case "host.auth.get":
+			return json.RawMessage(`{"json":{"use_siwc":"true","access_token":"test-outer","siwc":{"access_token":"test-inner","refresh_token":"test-refresh","client_id":"test-client"}}}`), nil
+		case "host.model.execute_stream":
+			if payload.(map[string]any)["auth_id"] != "a" {
+				t.Error("wrong account")
+			}
+			return nil, &EnvelopeError{HTTPStatus: 403, Message: `{"error":{"code":"subscription_sharing_user_not_eligible"}}`}
+		}
+		return nil, errors.New("unexpected")
+	}
+	if r := link(managementRequest{Body: []byte(`{"emails":["SAMPLE@example.org","unknown@example.org"]}`)}); r.StatusCode != 200 || len(state.Links) != 1 {
+		t.Fatal(string(r.Body))
+	}
+	for _, g := range []string{"active", "inactive"} {
+		r := run(managementRequest{Body: []byte(`{"group":"` + g + `","apply":true}`)})
+		if r.StatusCode != 202 {
+			t.Fatal(r.StatusCode)
+		}
+		tasks.Wait()
+		if state.Report.Done != 1 || state.Report.Error != "" {
+			t.Fatal(state.Report)
+		}
+	}
+	if patches.Load() != 2 || probes.Load() != 1 {
+		t.Fatal(state.History)
+	}
+	Quiesce()
+	start()
+	if state.History["a"][0].Action != "已停用" || state.History["b"][0].Action != "已启用" {
+		t.Fatal(state.History)
+	}
+	raw, _ := os.ReadFile(stateFile)
+	for _, data := range [][]byte{raw, view(managementRequest{}).Body} {
+		if strings.Contains(string(data), "test-") {
+			t.Fatal("secret disclosed")
+		}
+	}
+}
+
+func TestDisabledFingerprintAndMissingBinding(t *testing.T) {
+	setup(t)
+	mode := false
+	host = func(method string, payload any) (json.RawMessage, error) {
+		if mode {
+			return json.RawMessage(`{"json":{"use_siwc":true}}`), nil
+		}
+		return json.RawMessage(`{"json":{"use_siwc":false,"access_token":"outer","siwc":{"access_token":"inner"}}}`), nil
+	}
+	calls := 0
+	prev := diagnosticClient
+	defer func() { diagnosticClient = prev }()
+	diagnosticClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Host != "chatgpt.com" || r.Header.Get("Authorization") != "Bearer outer" {
+			t.Fatal("wrong route")
+		}
+		data := `data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"` + strings.Repeat("12 150 260 ", 500) + `"}]}]}}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	a := credential{Disabled: true}
+	if r := inspect(context.Background(), &a, "gpt-5.4"); r.Method != "指纹" || calls != 3 {
+		t.Fatal(r, calls)
+	}
+	mode = true
+	if r := inspect(context.Background(), &a, "gpt-5.4"); r.Method != "SIWC" || r.Verdict != "unknown" || calls != 3 {
+		t.Fatal(r)
+	}
+}
+
+func TestTimerAndStop(t *testing.T) {
+	setup(t)
+	signal := make(chan struct{}, 1)
+	host = func(method string, payload any) (json.RawMessage, error) {
+		signal <- struct{}{}
+		return json.RawMessage(`{"files":[]}`), nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"plugins":[{"id":"better-cpa","registered":true}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("BETTER_CPA_PORT", strings.Split(srv.URL, ":")[2])
+	save := schedule(managementRequest{Body: []byte(`{"active":{"on":true,"minutes":15},"inactive":{"on":true,"minutes":30},"model":"gpt-5.4"}`)})
+	if save.StatusCode != 200 {
+		t.Fatal(string(save.Body))
+	}
+	mu.Lock()
+	next := state.Config.Active.Next
+	state.Config.Inactive.Next = time.Now().Add(-time.Minute)
+	arm()
+	mu.Unlock()
+	select {
+	case <-signal:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timer missed")
+	}
+	tasks.Wait()
+	mu.Lock()
+	if state.Report.Group != "inactive" || state.Config.Active.Next != next || time.Until(state.Config.Inactive.Next) < 29*time.Minute {
+		t.Error("timer changed wrong group")
+	}
+	mu.Unlock()
+	Quiesce()
+	if timer != nil || stop != nil {
+		t.Fatal("pending work")
+	}
+}
+
+func TestCorruptState(t *testing.T) {
+	setup(t)
+	Quiesce()
+	os.WriteFile(stateFile, []byte("bad"), 0600)
+	start()
+	if !invalid || persist() {
+		t.Fatal("corrupt file not protected")
+	}
+}
