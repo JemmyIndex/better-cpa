@@ -12,7 +12,9 @@ var uiHTML = web.Page(false)
 var routes = []route{
 	{"GET", "/state", "账户与巡检记录", view},
 	{"POST", "/import", "拆分与导入 JSON", func(r managementRequest) managementResponse { return split(r.Body, host) }},
-	{"POST", "/links", "匹配 OAuth 文件", link},
+	{"POST", "/links", "加密保存账号关联与凭据", link},
+	{"POST", "/automation", "自动绑定 SIWC 或重新登录", startAutomation},
+	{"POST", "/automation/cancel", "停止自动化任务", cancelAutomation},
 	{"PUT", "/schedule", "保存巡检计划", schedule},
 	{"POST", "/run", "立即巡检", run},
 	{"POST", "/cancel", "停止巡检", func(managementRequest) managementResponse {
@@ -33,25 +35,82 @@ func view(req managementRequest) managementResponse {
 	for i := range accounts {
 		accounts[i].read()
 	}
+	refreshSignInState(accounts)
 	ready := key() != ""
 	mu.Lock()
 	defer mu.Unlock()
-	return jsonResponse(200, map[string]any{"accounts": accounts, "state": state, "models": models, "running": stop != nil, "ready": ready, "storage_error": storageError})
+	public := state
+	public.Credentials = nil
+	for i := range accounts {
+		blob, saved := state.Credentials[accounts[i].ID]
+		accounts[i].CredentialSaved = saved && blob.Ciphertext != "" && state.Links[accounts[i].ID] != ""
+	}
+	return jsonResponse(200, map[string]any{
+		"accounts": accounts, "state": public, "models": models, "running": stop != nil,
+		"ready": ready, "storage_error": storageError,
+	})
 }
 
 func emailKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
-// Persist identifiers only. Resolve unique emails again on the server.
+type linkAccountInput struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	TwoFA    string `json:"twofa"`
+}
+
+// link resolves unique email matches on the server, then encrypts each supplied
+// password and TOTP secret before writing the state file. Secrets are never
+// echoed back to the browser.
 func link(req managementRequest) managementResponse {
 	var in struct {
-		Emails []string `json:"emails"`
-		Remove string   `json:"remove"`
+		Accounts []linkAccountInput `json:"accounts"`
+		Emails   []string           `json:"emails"`
+		Remove   string             `json:"remove"`
 	}
-	if len(req.Body) > 128<<10 || json.Unmarshal(req.Body, &in) != nil || len(in.Emails) > 500 {
-		return jsonError(400, "邮箱列表无效")
+	if len(req.Body) > 256<<10 || json.Unmarshal(req.Body, &in) != nil || len(in.Accounts) > 500 || len(in.Emails) > 500 || len(in.Accounts)+len(in.Emails) > 500 {
+		return jsonError(400, "账号关联数据无效")
 	}
-	pending := map[string]string{}
-	if len(in.Emails) > 0 {
+	type preparedCredential struct {
+		email    string
+		password string
+		twofa    string
+	}
+	prepared := make([]preparedCredential, 0, len(in.Accounts))
+	seen := map[string]bool{}
+	for _, a := range in.Accounts {
+		email := emailKey(a.Email)
+		if !validEmail(email) {
+			return jsonError(400, "账号邮箱格式无效")
+		}
+		if seen[email] {
+			return jsonError(400, "账号邮箱重复")
+		}
+		if a.Password == "" || len(a.Password) > 4096 {
+			return jsonError(400, "密码为空或过长")
+		}
+		secret, err := normalizeTOTPSecret(a.TwoFA)
+		if err != nil {
+			return jsonError(400, err.Error())
+		}
+		if _, err := decodeTOTPSecret(secret); err != nil {
+			return jsonError(400, err.Error())
+		}
+		seen[email] = true
+		prepared = append(prepared, preparedCredential{email: email, password: a.Password, twofa: secret})
+	}
+
+	legacy := make([]string, 0, len(in.Emails))
+	for _, email := range in.Emails {
+		k := emailKey(email)
+		if validEmail(k) {
+			legacy = append(legacy, k)
+		}
+	}
+
+	pendingLinks := map[string]string{}
+	pendingCredentials := map[string]encryptedCredential{}
+	if len(prepared) > 0 || len(legacy) > 0 {
 		accounts, err := list()
 		if err != nil {
 			return jsonError(502, err.Error())
@@ -62,31 +121,73 @@ func link(req managementRequest) managementResponse {
 				a.read()
 			}
 			k := emailKey(a.Email)
-			index[k] = append(index[k], a.ID)
+			if k != "" {
+				index[k] = append(index[k], a.ID)
+			}
 		}
-		for _, email := range in.Emails {
-			k := emailKey(email)
-			if ids := index[k]; len(ids) == 1 && strings.Count(k, "@") == 1 && len(k) <= 254 {
-				pending[ids[0]] = k
+		for _, email := range legacy {
+			if ids := index[email]; len(ids) == 1 {
+				pendingLinks[ids[0]] = email
+			}
+		}
+		for _, c := range prepared {
+			if ids := index[c.email]; len(ids) == 1 {
+				id := ids[0]
+				blob, err := sealCredential(id, c.email, accountCredential{Email: c.email, Password: c.password, TwoFA: c.twofa})
+				if err != nil {
+					return jsonError(409, err.Error())
+				}
+				pendingLinks[id] = c.email
+				pendingCredentials[id] = blob
 			}
 		}
 	}
+
 	mu.Lock()
 	defer mu.Unlock()
-	old := state.Links
-	next := map[string]string{}
-	for id, email := range old {
-		if id != in.Remove {
-			next[id] = email
+	for id := range pendingCredentials {
+		if _, active := autoActive[id]; active {
+			return jsonError(409, "该账号有自动化任务运行中，请先停止或等待完成")
 		}
 	}
-	for id, email := range pending {
-		next[id] = email
+	if in.Remove != "" {
+		if cancel, active := autoActive[in.Remove]; active {
+			cancel()
+		}
 	}
-	state.Links = next
+	oldLinks, oldCredentials, oldAutomation := state.Links, state.Credentials, state.Automation
+	nextLinks := make(map[string]string, len(oldLinks)+len(pendingLinks))
+	nextCredentials := make(map[string]encryptedCredential, len(oldCredentials)+len(pendingCredentials))
+	nextAutomation := make(map[string]automationStatus, len(oldAutomation))
+	for id, email := range oldLinks {
+		if id != in.Remove {
+			nextLinks[id] = email
+		}
+	}
+	for id, blob := range oldCredentials {
+		if id != in.Remove {
+			nextCredentials[id] = blob
+		}
+	}
+	for id, status := range oldAutomation {
+		if id != in.Remove {
+			nextAutomation[id] = status
+		}
+	}
+	for id, email := range pendingLinks {
+		if previous, ok := oldLinks[id]; ok && previous != email {
+			delete(nextCredentials, id)
+			delete(nextAutomation, id)
+		}
+		nextLinks[id] = email
+	}
+	for id, blob := range pendingCredentials {
+		nextCredentials[id] = blob
+	}
+	state.Links, state.Credentials, state.Automation = nextLinks, nextCredentials, nextAutomation
 	if !persist() {
-		state.Links = old
+		state.Links, state.Credentials, state.Automation = oldLinks, oldCredentials, oldAutomation
 		return jsonError(500, storageError)
 	}
-	return jsonResponse(200, map[string]int{"linked": len(pending)})
+	return jsonResponse(200, map[string]int{"linked": len(pendingLinks), "credentials_saved": len(pendingCredentials)})
 }

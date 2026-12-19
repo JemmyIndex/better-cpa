@@ -22,6 +22,9 @@ func setup(t *testing.T) {
 	t.Setenv("BETTER_CPA_STATE_FILE", filepath.Join(t.TempDir(), "state.json"))
 	t.Setenv("BETTER_CPA_KEY_FILE", "")
 	t.Setenv("BETTER_CPA_MANAGEMENT_KEY", "test-key")
+	t.Setenv("BETTER_CPA_PORT", "1")
+	t.Setenv("BETTER_CPA_CREDENTIAL_KEY_FILE", "")
+	t.Setenv("BETTER_CPA_CREDENTIAL_KEY", "")
 	start()
 	t.Cleanup(func() { Quiesce(); host = nil })
 }
@@ -123,6 +126,8 @@ func TestBothGroups(t *testing.T) {
 			}
 			patches.Add(1)
 			json.NewEncoder(w).Encode(map[string]bool{"disabled": patch.Disabled})
+		case "/v8/management/credentials":
+			io.WriteString(w, `{"files":[]}`)
 		default:
 			t.Error(r.URL.Path)
 		}
@@ -152,7 +157,7 @@ func TestBothGroups(t *testing.T) {
 		}
 		return nil, errors.New("unexpected")
 	}
-	if r := link(managementRequest{Body: []byte(`{"emails":["SAMPLE@example.org","unknown@example.org"]}`)}); r.StatusCode != 200 || len(state.Links) != 1 {
+	if r := link(managementRequest{Body: []byte(`{"accounts":[{"email":"SAMPLE@example.org","password":"synthetic-pass","twofa":"jbsw y3dp ehpk 3pxp"},{"email":"unknown@example.org","password":"synthetic-pass","twofa":"JBSWY3DPEHPK3PXP"}]}`)}); r.StatusCode != 200 || len(state.Links) != 1 || len(state.Credentials) != 1 {
 		t.Fatal(string(r.Body))
 	}
 	for _, g := range []string{"active", "inactive"} {
@@ -175,7 +180,7 @@ func TestBothGroups(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(stateFile)
 	for _, data := range [][]byte{raw, view(managementRequest{}).Body} {
-		if strings.Contains(string(data), "test-") {
+		if strings.Contains(string(data), "test-") || strings.Contains(string(data), "synthetic-pass") || strings.Contains(strings.ToLower(string(data)), "jbsw") {
 			t.Fatal("secret disclosed")
 		}
 	}
@@ -256,5 +261,64 @@ func TestCorruptState(t *testing.T) {
 	start()
 	if !invalid || persist() {
 		t.Fatal("corrupt file not protected")
+	}
+}
+
+func TestCredentialLinkLifecycle(t *testing.T) {
+	setup(t)
+	host = func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[{"id":"file-a","auth_index":"1","type":"codex","email":"sample@example.org"}]}`), nil
+		case "host.auth.get":
+			return json.RawMessage(`{"json":{"email":"sample@example.org","access_token":"synthetic-token"}}`), nil
+		default:
+			return nil, errors.New("unexpected")
+		}
+	}
+	body := []byte(`{"accounts":[{"email":"Sample@example.org","password":"synthetic-password-42","twofa":"jbsw y3dp ehpk 3pxp"}]}`)
+	if r := link(managementRequest{Body: body}); r.StatusCode != 200 || !strings.Contains(string(r.Body), `"credentials_saved":1`) {
+		t.Fatal(string(r.Body))
+	}
+	if len(state.Links) != 1 || state.Links["file-a"] != "sample@example.org" || len(state.Credentials) != 1 {
+		t.Fatalf("unexpected state: %#v", state)
+	}
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"synthetic-password-42", "JBSWY3DPEHPK3PXP", "jbsw y3dp"} {
+		if strings.Contains(strings.ToLower(string(raw)), strings.ToLower(secret)) {
+			t.Fatal("state file contained plaintext credential")
+		}
+	}
+	response := view(managementRequest{})
+	for _, secret := range []string{"synthetic-password-42", "JBSWY3DPEHPK3PXP", `"credentials"`} {
+		if strings.Contains(strings.ToLower(string(response.Body)), strings.ToLower(secret)) {
+			t.Fatal("view response leaked credential material")
+		}
+	}
+	var parsed struct {
+		Accounts []credential `json:"accounts"`
+	}
+	if json.Unmarshal(response.Body, &parsed) != nil || len(parsed.Accounts) != 1 || !parsed.Accounts[0].CredentialSaved {
+		t.Fatal("credential_saved not exposed")
+	}
+	if _, err := openCredential("file-a", "sample@example.org", state.Credentials["file-a"]); err != nil {
+		t.Fatal(err)
+	}
+	if r := link(managementRequest{Body: []byte(`{"accounts":[{"email":"sample@example.org","password":"","twofa":"JBSWY3DPEHPK3PXP"}]}`)}); r.StatusCode != 400 {
+		t.Fatal("empty password accepted")
+	}
+	Quiesce()
+	start()
+	if _, err := openCredential("file-a", "sample@example.org", state.Credentials["file-a"]); err != nil {
+		t.Fatal("credential did not survive restart")
+	}
+	if r := link(managementRequest{Body: []byte(`{"remove":"file-a"}`)}); r.StatusCode != 200 || len(state.Links) != 0 || len(state.Credentials) != 0 {
+		t.Fatal("remove did not erase credential")
+	}
+	if r := link(managementRequest{Body: []byte(`{"emails":["sample@example.org"]}`)}); r.StatusCode != 200 || len(state.Links) != 1 || len(state.Credentials) != 0 {
+		t.Fatal("legacy metadata-only link failed")
 	}
 }

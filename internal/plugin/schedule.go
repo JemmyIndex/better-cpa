@@ -40,10 +40,12 @@ type report struct {
 	Error    string    `json:"error,omitempty"`
 }
 type snapshot struct {
-	Config  config               `json:"config"`
-	History map[string][]finding `json:"history"`
-	Links   map[string]string    `json:"links"`
-	Report  report               `json:"report"`
+	Config      config                         `json:"config"`
+	History     map[string][]finding           `json:"history"`
+	Links       map[string]string              `json:"links"`
+	Credentials map[string]encryptedCredential `json:"credentials,omitempty"`
+	Automation  map[string]automationStatus    `json:"automation,omitempty"`
+	Report      report                         `json:"report"`
 }
 
 var (
@@ -66,11 +68,18 @@ func start() {
 	if online {
 		return
 	}
+	stateFile = "plugins/better-cpa-state.json"
 	if path := os.Getenv("BETTER_CPA_STATE_FILE"); path != "" {
 		stateFile = path
 	}
 	online = true
-	state = snapshot{Config: config{Model: "gpt-5.4", Active: plan{Minutes: 60}, Inactive: plan{Minutes: 240}}, History: map[string][]finding{}, Links: map[string]string{}}
+	state = snapshot{
+		Config:      config{Model: "gpt-5.4", Active: plan{Minutes: 60}, Inactive: plan{Minutes: 240}},
+		History:     map[string][]finding{},
+		Links:       map[string]string{},
+		Credentials: map[string]encryptedCredential{},
+		Automation:  map[string]automationStatus{},
+	}
 	data, err := os.ReadFile(stateFile)
 	invalid = false
 	storageError = ""
@@ -80,6 +89,20 @@ func start() {
 			invalid = true
 			storageError = "无法读取状态文件，已暂停定时任务和写入"
 			return
+		}
+		if s.Credentials == nil {
+			s.Credentials = map[string]encryptedCredential{}
+		}
+		if s.Automation == nil {
+			s.Automation = map[string]automationStatus{}
+		}
+		for id, status := range s.Automation {
+			if status.State == "running" {
+				status.State = "failed"
+				status.Message = "上次自动化任务中断"
+				status.Finished = time.Now().UTC()
+				s.Automation[id] = status
+			}
 		}
 		state = s
 		if !s.Report.Started.IsZero() && s.Report.Finished.IsZero() {
@@ -99,6 +122,7 @@ func Quiesce() {
 	if stop != nil {
 		stop()
 	}
+	cancelAutomationLocked()
 	mu.Unlock()
 	tasks.Wait()
 }
@@ -117,10 +141,20 @@ func persist() bool {
 		return false
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(state)
+	if f.Chmod(0600) != nil {
+		f.Close()
+		return false
+	}
+	encoder := json.NewEncoder(f)
+	encoder.SetEscapeHTML(false)
+	err = encoder.Encode(state)
+	if err == nil {
+		err = f.Sync()
+	}
 	if f.Close() != nil || err != nil || os.Rename(f.Name(), stateFile) != nil {
 		return false
 	}
+	_ = os.Chmod(stateFile, 0600)
 	storageError = ""
 	return true
 }

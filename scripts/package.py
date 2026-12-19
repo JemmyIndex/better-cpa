@@ -20,9 +20,20 @@ for system, ext in [("windows", "dll"), ("linux", "so")]:
         assert z.read(z.namelist()[0]) == binary.read_bytes()
     files.extend([binary, package])
 
+helper_package = dist / "better-cpa-login-helper-linux-amd64.zip"
+with ZipFile(helper_package, "w", compression=ZIP_DEFLATED) as z:
+    helper = root / "helper"
+    for f in sorted(helper.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc":
+            z.write(f, "better-cpa-login-helper/" + f.relative_to(helper).as_posix())
+with ZipFile(helper_package) as z:
+    assert z.testzip() is None
+    assert any(n.endswith("/login.py") for n in z.namelist())
+files.append(helper_package)
+
 source = dist / (prefix + "-source.zip")
 with ZipFile(source, "w", compression=ZIP_DEFLATED) as z:
-    for folder in ("cmd", "internal", "scripts", "licenses"):
+    for folder in ("cmd", "internal", "scripts", "licenses", "helper"):
         for f in sorted((root / folder).rglob("*")):
             if f.is_file() and "__pycache__" not in f.parts:
                 z.write(f, "better-cpa/" + f.relative_to(root).as_posix())

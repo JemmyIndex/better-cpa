@@ -117,8 +117,33 @@ function renderAccounts() {
       cell.append(d,node("small",r.action+" · "+date(r.at)));
     }
     const buttons = tr.insertCell();
-    buttons.append(btn(a.bound?"重新绑定 SIWC":"绑定 SIWC",()=>authorize(a,true)),btn("重新登录",()=>authorize(a,false)));
+    buttons.className = "actions";
+    const automation = state.automation?.[a.id];
+    const actions = accountActions(a);
+    if (a.credential_saved && current.ready) {
+      const busy = automation?.state === "running";
+      if (actions.bind) {
+        const autoSIWC = btn("自动绑定 SIWC",()=>runAutomation(a,"siwc"));
+        autoSIWC.disabled = busy;
+        buttons.append(autoSIWC);
+      }
+      if (actions.relogin) {
+        const autoLogin = btn("自动重新登录",()=>runAutomation(a,"relogin"));
+        autoLogin.disabled = busy;
+        buttons.append(autoLogin);
+      }
+    }
+    if (actions.bind) buttons.append(btn("手动绑定 SIWC",()=>authorize(a,true)));
+    if (actions.relogin) buttons.append(btn("手动重新登录",()=>authorize(a,false)));
     if (linked) buttons.append(btn("解除关联",async()=>{await api("links",{remove:a.id});await refresh();}));
+    if (automation) {
+      const label = automation.state==="running" ? "自动化进行中" : automation.state==="success" ? "自动化成功" : automation.state==="canceled" ? "自动化已停止" : "自动化失败";
+      const cls = automation.state==="success" ? "badge normal" : automation.state==="failed" ? "badge risk" : "badge";
+      buttons.append(node("small", label + (automation.step || automation.message ? " · " + (automation.step || automation.message) : ""), cls));
+      if (automation.state==="running") buttons.append(btn("停止",async()=>{await api("automation/cancel",{id:a.id});await refresh();}));
+    } else if (a.credential_saved && !current.ready) {
+      buttons.append(node("small","已保存凭据 · 配置管理密钥后可自动化","badge"));
+    }
   }
   if (!tbody.rows.length) {
     const c = tbody.insertRow().insertCell(); c.colSpan=5;
@@ -131,7 +156,8 @@ function renderMatches() {
   const results = matchedFiles(rows, current?.accounts || []);
   for (const r of results) {
     const tr = tbody.insertRow();
-    for (const value of [r.line,r.email || "—",r.error || "已识别 / 已识别",r.reason || r.file.name]) tr.insertCell().textContent = value;
+    const credentialStatus = r.error ? "—" : (r.password && r.twofa ? "已识别" : "—");
+    for (const value of [r.line,r.email || "—",credentialStatus,r.reason || r.file.name]) tr.insertCell().textContent = value;
   }
   const count = results.filter(r=>r.file).length;
   $("link").disabled = !count;
@@ -170,7 +196,8 @@ async function refresh() {
   renderAccounts();renderMatches();
   if (storage_error) notice(storage_error,true);
   clearTimeout(polling);
-  if (running) polling=setTimeout(()=>refresh().catch(e=>notice(e.message,true)),3500);
+  const autoRunning = Object.values(state.automation || {}).some(x => x.state === "running");
+  if (running || autoRunning) polling=setTimeout(()=>refresh().catch(e=>notice(e.message,true)),2500);
 }
 for (const b of document.querySelectorAll("[data-tab]")) b.onclick=()=>{
   document.querySelectorAll("section").forEach(s=>s.hidden=s.id!==b.dataset.tab);
@@ -220,9 +247,18 @@ $("paste").onpaste=e=>{
 $("paste").oninput=()=>{$("paste").value="";};
 action("reset",()=>{rows=[];renderMatches();});
 action("link",async()=>{
-  const emails=matchedFiles(rows,current.accounts).filter(r=>r.file).map(r=>r.email);
-  const r=await api("links",{emails});notice("已保存 "+r.linked+" 个关联");await refresh();
+  const accounts=matchedFiles(rows,current.accounts).filter(r=>r.file).map(r=>({email:r.email,password:r.password,twofa:r.twofa}));
+  if (!accounts.length) return;
+  const r=await api("links",{accounts});
+  rows=[]; $("paste").value=""; renderMatches();
+  notice("已保存 "+r.linked+" 个关联，其中 "+r.credentials_saved+" 组凭据已加密保存");
+  await refresh();
 });
+async function runAutomation(a,action){
+  await api("automation",{id:a.id,action});
+  notice((action==="siwc"?"已启动自动绑定 SIWC：":"已启动自动重新登录：")+(a.email||a.name));
+  await refresh();
+}
 async function authorize(a,bind) {
   const r=await api(oauth+(bind?"siwc/bind":"auth-url"),bind?{name:a.id}:{provider:"codex",name:a.id});
   const url=new URL(r.url);

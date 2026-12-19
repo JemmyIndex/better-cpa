@@ -17,18 +17,20 @@ import (
 
 // Only this projection is exposed to the browser.
 type credential struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	Email     string `json:"email"`
-	Disabled  bool   `json:"disabled"`
-	UseSIWC   bool   `json:"use_siwc"`
-	Bound     bool   `json:"bound"`
-	Known     bool   `json:"known"`
-	index     string
-	cooldown  bool
-	accountID string
-	grant     [32]byte
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Provider        string `json:"provider"`
+	Email           string `json:"email"`
+	Disabled        bool   `json:"disabled"`
+	UseSIWC         bool   `json:"use_siwc"`
+	Bound           bool   `json:"bound"`
+	RequiresSignIn  bool   `json:"requires_sign_in"`
+	Known           bool   `json:"known"`
+	CredentialSaved bool   `json:"credential_saved"`
+	index           string
+	cooldown        bool
+	accountID       string
+	grant           [32]byte
 }
 
 type metadata struct {
@@ -130,7 +132,23 @@ func key() string {
 	return strings.TrimSpace(os.Getenv("BETTER_CPA_MANAGEMENT_KEY"))
 }
 
+type managementError struct {
+	Status int
+	Detail string
+}
+
+func (e *managementError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("本机管理接口返回 HTTP %d：%s", e.Status, e.Detail)
+	}
+	return fmt.Sprintf("本机管理接口返回 HTTP %d", e.Status)
+}
+
 func management(ctx context.Context, method, path string, data, result any) error {
+	return managementAt(ctx, method, "/v0/management/"+strings.TrimLeft(path, "/"), data, result)
+}
+
+func managementAt(ctx context.Context, method, endpoint string, data, result any) error {
 	port := os.Getenv("BETTER_CPA_PORT")
 	if port == "" {
 		port = "8317"
@@ -140,6 +158,9 @@ func management(ctx context.Context, method, path string, data, result any) erro
 	if err != nil || p == 0 || secret == "" {
 		return errors.New("请配置本机 CPA 管理密钥和端口")
 	}
+	if !strings.HasPrefix(endpoint, "/") {
+		endpoint = "/" + endpoint
+	}
 	var body io.Reader
 	if data != nil {
 		b, err := json.Marshal(data)
@@ -148,7 +169,7 @@ func management(ctx context.Context, method, path string, data, result any) erro
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d/v0/management/%s", p, path), body)
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://127.0.0.1:%d%s", p, endpoint), body)
 	if err != nil {
 		return err
 	}
@@ -156,11 +177,34 @@ func management(ctx context.Context, method, path string, data, result any) erro
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := managementClient.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("无法连接本机 CPA")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("本机管理接口返回 HTTP %d", resp.StatusCode)
+		var payload struct {
+			Error json.RawMessage `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload)
+		detail := ""
+		var text string
+		if json.Unmarshal(payload.Error, &text) == nil && text != "" && len(text) <= 120 {
+			detail = text
+		} else {
+			var object struct {
+				Code string `json:"code"`
+			}
+			if json.Unmarshal(payload.Error, &object) == nil && object.Code != "" && len(object.Code) <= 80 {
+				detail = object.Code
+			}
+		}
+		return &managementError{Status: resp.StatusCode, Detail: detail}
+	}
+	if result == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<20))
+		return nil
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(result) != nil {
 		return errors.New("本机管理接口响应无法解析")

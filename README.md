@@ -32,7 +32,7 @@ plugins:
 
 ## 配置自动启停
 
-CPA 的插件回调可读写认证文件。状态变更使用 CPA 自带的管理接口，按文件 ID 和 auth_index 定位。**在 CPA 服务进程启动前**配置以下环境变量，修改后重启服务。仅导入、关联、交互授权和手动只读检测不需要服务端管理密钥。
+CPA 的插件回调可读写认证文件。状态变更使用 CPA 自带的管理接口，按文件 ID 和 auth_index 定位。**在 CPA 服务进程启动前**配置以下环境变量，修改后重启服务。仅导入、关联、手动交互授权和只读检测不需要服务端管理密钥；自动绑定 SIWC、自动重新登录和自动启停需要。
 
 | 变量 | 作用 |
 | --- | --- |
@@ -40,23 +40,33 @@ CPA 的插件回调可读写认证文件。状态变更使用 CPA 自带的管�
 | BETTER_CPA_MANAGEMENT_KEY | 未配置密钥文件时，可通过服务的密钥管理机制注入。请勿使用配置文件中的散列值。 |
 | BETTER_CPA_PORT | 默认 8317。管理接口须支持同一网络命名空间内的 HTTP 回环访问。 |
 | BETTER_CPA_STATE_FILE | 默认相对工作目录的 plugins/better-cpa-state.json。指定可写、持久化的文件路径，容器更新时请保留此文件。 |
+| BETTER_CPA_CREDENTIAL_KEY_FILE | 可选。指向只含账号凭据加密主密钥的一行文本文件，优先于 BETTER_CPA_CREDENTIAL_KEY。只允许 CPA 服务账号读取，并放在插件目录之外。 |
+| BETTER_CPA_CREDENTIAL_KEY | 可选。未配置密钥文件时使用。支持 32 字节 Base64/十六进制密钥（可加 base64: 前缀）或任意口令；插件使用 HKDF-SHA256 派生 AES-256 密钥。未配置时从 CPA 管理密钥派生。 |
+| BETTER_CPA_AUTH_PROXY | 可选。自动登录访问 OpenAI 时使用的 http:// 或 https:// 代理地址；未配置时遵循进程环境变量代理。 |
+| BETTER_CPA_AUTH_USER_AGENT | 可选。覆盖自动登录使用的浏览器 User-Agent，仅在 OpenAI 要求更新浏览器标识时使用。 |
+| BETTER_CPA_SENTINEL_VERSION | 可选。覆盖内置纯 Go 自动登录使用的 Sentinel SDK 版本号，默认使用当前已验证版本。 |
+| BETTER_CPA_LOGIN_HELPER | 可选。指向受信任的本地 OpenAI 登录辅助程序；设置后自动绑定 SIWC 与自动重新登录优先使用该程序。凭据只通过标准输入传递，辅助程序输出的回调必须验证 state。 |
 
 例如，在 systemd 的 CPA 服务覆盖配置中指定已准备好的密钥文件。将路径换成实际路径，确保 CPA 服务能够读取该文件。
 
 ```ini
 [Service]
 Environment=BETTER_CPA_KEY_FILE=/etc/cli-proxy-api/better-cpa.key
+Environment=BETTER_CPA_CREDENTIAL_KEY_FILE=/etc/cli-proxy-api/better-cpa-credentials.key
 Environment=BETTER_CPA_PORT=8317
 Environment=BETTER_CPA_STATE_FILE=/var/lib/cli-proxy-api/better-cpa-state.json
 ```
 
-自动启停只访问本机管理端口，不跟随重定向。保存启用的计划和自动执行前均会核对本机插件注册情况。管理端口仅支持 TLS 时不能使用自动启停。状态文件保存计划、最近一轮进度、每文件最近 20 次记录及已关联的邮箱与文件 ID，请按个人数据保护。
+自动启停和自动化只访问本机管理端口，不跟随重定向。保存启用的计划和自动执行前均会核对本机插件注册情况。管理端口仅支持 TLS 时不能使用自动启停。状态文件保存计划、最近一轮进度、每文件最近 20 次记录、已关联邮箱、自动化状态以及账号凭据密文，请按个人数据保护。
+
+账号凭据使用 AES-256-GCM 加密后写入状态文件：每个账号使用独立随机 nonce，并以认证文件 ID、邮箱和格式版本作为附加认证数据，防止密文被跨账号替换。状态文件在支持权限位的系统上限制为 0600。密码、2FA 密钥和解密后的凭据不会写入日志、不会通过状态接口或页面回显。优先配置独立的 BETTER_CPA_CREDENTIAL_KEY_FILE；若使用管理密钥派生，轮换管理密钥也会导致旧凭据密文无法解密。更换加密密钥后旧密文不会自动迁移，需要解除关联后重新关联。备份状态文件时请同时妥善保护对应密钥。
 
 ## 使用
 
 - **凭证导入**支持嵌有 JSON 的日志、Markdown、数组和连续对象。预览只列出类型、邮箱、字段名和跳过的序号。确认后逐条交给 CPA 保存为独立文件。每批最多 2 MiB 和 200 个对象。带 type 的普通日志可能被识别，务必核对。部分失败时只重试未保存项，重复导入会创建新文件。
-- **账号关联**接受每行一条的 `邮箱----密码----2FA 密钥`，支持示例中的 Markdown 邮箱链接。仅在浏览器粘贴事件中检查密码非空和 Base32 外形，不验证是否可登录。密码与 2FA 密钥不会保存、上传或显示。点击「保存关联」只发送匹配的邮箱，服务端复核唯一性。重复邮箱、格式错误及不存在的文件不会自动关联。关联与巡检范围独立。
-- **重新登录 / 绑定 SIWC**从账号行发起。点击「打开官方授权页」并亲自完成身份验证。若浏览器停留在本机回调地址，将完整地址粘贴到弹窗提交。页面核对 state 并轮询状态，CPA 负责交换令牌和写回目标文件。没有接入第三方验证码服务。授权后请核对「使用 SIWC」开关。
+- **账号关联**接受每行一条的 `邮箱----密码----2FA 密钥`，支持 Markdown 邮箱链接。粘贴时只在浏览器内存中解析，2FA 密钥兼容大小写、空格、短横线和可选 padding。点击「保存关联」后服务端再次校验邮箱、密码和 Base32 2FA 外形，并按邮箱重新匹配唯一 OAuth 文件；随后立即加密保存凭据。页面只显示「已识别」，不会把密码或 2FA 放入表格 DOM。重复邮箱、格式错误及不存在的文件不会自动关联。解除关联会同时删除邮箱映射、凭据密文和自动化状态。关联与巡检范围独立。
+- **自动化绑定 SIWC / 自动化重新登录**在已关联且已保存凭据的账号行发起。插件读取该账号的加密凭据，调用 CPA 创建授权会话，校验 `auth.openai.com` 地址、state、流程和目标文件，再自动提交邮箱、密码和 TOTP，最后把本机回调提交给 CPA 并轮询保存结果。[2fa.fun](https://2fa.fun/) 的验证码由浏览器端按标准 TOTP 计算（Base32、HMAC-SHA1、30 秒周期、6 位数字），没有独立取码 API，因此插件在服务端生成完全等价的验证码，不把 2FA 密钥发送给第三方。每个账号同时只运行一个任务，全局最多并发 2 个，任务超时为 6 分钟，可在账号行停止。成功后复核目标认证文件，SIWC 必须处于已绑定状态。页面只对已识别且尚未绑定 SIWC 的账号显示绑定按钮，只对 CPA 返回 `requires_sign_in=true` 的账号显示重新登录按钮；状态变化后刷新页面或列表即可隐藏不再需要的操作。
+- **手动授权回退**继续保留。若 OpenAI 要求邮箱验证码、手机号验证、Turnstile、额外会话验证，或因 Cloudflare/网络原因返回 403，自动化任务会明确失败并提示使用手动授权，不会无限重试。点击「手动绑定 SIWC」或「手动重新登录」，在官方页面完成验证后把本机回调地址粘贴回弹窗。页面核对 state 并轮询 CPA 状态。授权后请核对「使用 SIWC」开关。
 - **账号巡检**两组各自设定 1 至 10080 分钟间隔，默认关闭。按照上轮结束时间计算下一轮，重启后补跑已到期任务。两个组串行执行，手动巡检不重置计划。停止本轮不会关闭后续计划。启用的计划自动同步相应组的启停状态，停用组包含手动停用的账号。若要保留手动停用，请关闭停用组的定时巡检。
 
 ## 判断方式与限制
@@ -68,6 +78,12 @@ Environment=BETTER_CPA_STATE_FILE=/var/lib/cli-proxy-api/better-cpa-state.json
 | 冷却、限流、认证失败、无法读取配置、SIWC 绑定不完整、低置信度或请求失败 | 保持原状，不自动切换检测方式。 |
 
 模型指纹和 SIWC 可用性是间接信号，均不能证明平台已对某账号做出风控决定。模型别名、路由降级和参考库过时均可能造成误判。默认模型为 gpt-5.4，请按实际可用性选择。
+
+自动登录通过纯 HTTP 协议模拟标准浏览器流程，并使用 Sentinel Proof of Work。OpenAI 可能更新认证接口、增加 Turnstile/行为验证或对服务器出口 IP 返回 Cloudflare 403；这类情况需要配置可用网络代理或使用手动授权，插件不会绕过人工验证，也不会删除或覆盖失败账号的凭据。成功结果以 CPA 状态接口和目标认证文件复核为准；若 CPA 报告凭据已保存但运行态未采用，任务会提示失败而不是宣称成功。
+
+`helper/` 目录包含可选的 Python 登录辅助程序及其固定版本的 Sentinel SDK 资源，使用 MIT 许可的 gpt-register 协议实现。Linux 安装时将 `dist/better-cpa-login-helper-linux-amd64.zip` 解压到仅管理员可写的目录，创建独立的 Python 虚拟环境并安装 `curl_cffi`、`pyotp`、`python-dotenv`、`cryptography`，再将 `BETTER_CPA_LOGIN_HELPER` 指向启动脚本。该辅助程序使用 `curl_cffi` 的浏览器 TLS 指纹、真实 Sentinel SDK 和动态流程解析；OpenAI 要求邮箱验证码、手机号验证或直接返回 Cloudflare 403 时仍会安全失败并要求手动授权。上线新 Sentinel SDK 版本前应先在测试账号验证。
+
+在无可用住宅代理时，插件默认直连；服务器出口 IP 被 OpenAI 要求邮箱验证码或 Turnstile 时，会安全失败并提示手动授权，不会尝试绕过验证。若部署环境已有可用的 HTTP/SOCKS 代理，可通过 `BETTER_CPA_AUTH_PROXY` 交给辅助程序使用。
 
 启用账号通过 CPA 指定凭证请求模型。停用账号不会临时启用，插件使用该文件内已有的相应访问令牌直接向固定的官方 Responses 地址发送诊断请求，不自动刷新令牌，不继承 CPA 全局代理。配置了单独代理的停用账号会跳过。若网络必须经过代理，请保持停用组关闭。执行状态变更前会复核账号、令牌、绑定及启停状态，发生变化则跳过。
 
@@ -84,4 +100,4 @@ go build -tags cshared -buildmode=c-shared -trimpath -ldflags "-s -w" -o dist/be
 python scripts/smoke.py dist/better-cpa-v0.1.0.so
 ```
 
-导入模块来自 JemmyIndex/cpa-credential-splitter 的 CPA Credential Importer，版本 d9d638d。C ABI、流解析、数字指纹参考库和部分接口代码基于工作区的 cpa-codex-candy-eval 0.4.8-blvck.3 及 Dubias。授权声明见 licenses 目录。
+导入模块来自 JemmyIndex/cpa-credential-splitter 的 CPA Credential Importer，版本 d9d638d。C ABI、流解析、数字指纹参考库和部分接口代码基于工作区的 cpa-codex-candy-eval 0.4.8-blvck.3 及 Dubias。可选登录辅助程序包含来自 Turb GPT Free Register 的 MIT 许可协议实现，授权声明见 licenses 目录。

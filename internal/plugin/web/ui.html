@@ -26,13 +26,13 @@
 <textarea id="json" autocomplete="off" spellcheck="false" placeholder='{"type":"codex","email":"user@example.com",…}'></textarea>
 <div class="line"><button id="preview">预览拆分</button><button id="import" class="primary" disabled>导入 CPA</button><button id="clear">清空</button></div>
 <pre id="previewText"></pre></div></section>
-<section id="linker" hidden><div class="box"><h2>关联已添加的 OAuth 文件</h2><p>每行一条，支持 Markdown 邮箱链接。粘贴时自动解析并清空，密码和 2FA 密钥不会上传或保存。仅将匹配成功的邮箱提交给当前 CPA。</p>
+<section id="linker" hidden><div class="box"><h2>关联已添加的 OAuth 文件</h2><p>每行一条，支持 Markdown 邮箱链接。粘贴时自动解析并清空。关联时密码和 2FA 密钥会在服务端加密保存，仅用于自动绑定 SIWC 和自动重新登录，不会在页面或状态接口中回显；解除关联会删除密文。2FA 验证码按 <a href="https://2fa.fun/" target="_blank" rel="noopener noreferrer">2fa.fun</a> 相同的标准 TOTP（SHA-1、30 秒、6 位）在插件内生成。</p>
 <textarea id="paste" autocomplete="off" spellcheck="false" placeholder="账号邮箱----密码----2FA 密钥" aria-label="账号关联文本"></textarea>
 <div class="line"><button id="link" class="primary" disabled>保存关联</button><button id="reset">清空结果</button></div>
-<div class="scroll"><table><thead><tr><th>行</th><th>邮箱</th><th>密码 / 2FA</th><th>匹配结果</th></tr></thead><tbody id="matches"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>行</th><th>邮箱</th><th>凭据</th><th>匹配结果</th></tr></thead><tbody id="matches"></tbody></table></div>
 </div></section>
 <dialog id="oauth"><h2 id="flowTitle">授权</h2><p id="target"></p><a id="authorize" target="_blank" rel="noopener noreferrer">打开官方授权页 ↗</a>
-<p>请完成登录及身份验证。如果浏览器停在本机回调页面，请将完整地址粘贴到下方。</p>
+<p>自动登录失败时可在此手动完成授权。请完成登录及身份验证；如果浏览器停在本机回调页面，请将完整地址粘贴到下方。</p>
 <input type="password" autocomplete="off" placeholder="回调地址" id="callback"><p id="flowStatus"></p>
 <div class="line"><button id="send" class="primary">提交回调</button><button id="close">关闭</button></div></dialog>
 </main><script>/*PARSE*/</script><script>/*JS*/</script></body></html>

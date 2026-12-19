@@ -80,7 +80,7 @@ func HandleMethod(method string, request []byte) (response []byte) {
 		}
 		return okEnvelope(map[string]any{
 			"routes":    registered,
-			"resources": []map[string]string{{"Path": uiPath, "Menu": "Better CPA", "Description": "凭证导入、账号关联与定时巡检"}},
+			"resources": []map[string]string{{"Path": uiPath, "Menu": "Better CPA", "Description": "凭证导入、账号关联、自动化授权与定时巡检"}},
 		})
 	case "management.handle":
 		var req managementRequest
