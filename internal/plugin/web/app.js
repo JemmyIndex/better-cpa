@@ -159,6 +159,11 @@ function renderMatches() {
     const credentialStatus = r.error ? "—" : (r.password && r.twofa ? "已识别" : "—");
     for (const value of [r.line,r.email || "—",credentialStatus,r.reason || r.file.name]) tr.insertCell().textContent = value;
   }
+  if (!results.length) {
+    const cell = tbody.insertRow().insertCell();
+    cell.colSpan = 4; cell.className = "empty";
+    cell.textContent = "粘贴整段文本后，这里只显示自动提取出的账号记录。";
+  }
   const count = results.filter(r=>r.file).length;
   $("link").disabled = !count;
   $("link").textContent = "保存关联 ("+count+")";
@@ -203,7 +208,22 @@ for (const b of document.querySelectorAll("[data-tab]")) b.onclick=()=>{
   document.querySelectorAll("section").forEach(s=>s.hidden=s.id!==b.dataset.tab);
   document.querySelectorAll("[data-tab]").forEach(t=>t.classList.toggle("selected",t===b));
 };
-$("search").oninput=renderAccounts;
+const searchInput = $("search");
+function unlockSearch() {
+  if (!searchInput.readOnly) return;
+  searchInput.value = "";
+  searchInput.readOnly = false;
+}
+searchInput.addEventListener("pointerdown", unlockSearch, {passive:true});
+searchInput.addEventListener("touchstart", unlockSearch, {passive:true});
+searchInput.addEventListener("focus", unlockSearch);
+searchInput.addEventListener("keydown", unlockSearch);
+searchInput.value = "";
+searchInput.oninput = renderAccounts;
+window.addEventListener("pageshow", event => {
+  if (!event.persisted) return;
+  searchInput.value = ""; searchInput.readOnly = true; renderAccounts();
+});
 if (!panelSession) $("key").onkeydown=e=>{if(e.key==="Enter")$("refresh").click();};
 action("refresh",async()=>{notice("");await refresh();});
 for (const id of ["active","inactive","activeMin","inactiveMin","model"]) $(id).oninput=()=>dirty=true;
@@ -241,7 +261,13 @@ action("import",async()=>{
 });
 $("paste").onpaste=e=>{
   e.preventDefault();$("paste").value="";rows=[];
-  try{rows=parseRows(e.clipboardData.getData("text/plain"));notice("");}catch(error){notice(error.message,true);}
+  try {
+    rows = parseRows(e.clipboardData.getData("text/plain"));
+    const valid = rows.filter(r=>!r.error).length, invalid = rows.length - valid;
+    if (!rows.length) notice("未识别到账号记录，请确认内容包含「邮箱----密码----2FA 密钥」。", true);
+    else if (invalid) notice("已提取 "+valid+" 条有效账号，另有 "+invalid+" 条格式需要检查。", true);
+    else notice("已自动剥离无关内容，识别到 "+valid+" 条账号记录。");
+  } catch(error) { notice(error.message, true); }
   renderMatches();
 };
 $("paste").oninput=()=>{$("paste").value="";};

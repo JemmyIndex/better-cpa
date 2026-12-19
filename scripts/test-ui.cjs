@@ -42,8 +42,45 @@ test("normalizes 2fa.fun compatible Base32 input",()=>{
   assert.equal(normalizeTwoFA("JBSW-Y3DP-EHPK-3PXP"),"JBSWY3DPEHPK3PXP");
   assert.equal(normalizeTwoFA("0000"),"");
 });
-test("invalid input and oversized batches",()=>{
-  for (const row of ["broken","one@example.org--------"+seed,"one@example.org----p----0000"]) assert.ok(parseRows(row)[0].error);
-  assert.throws(()=>parseRows("x\n".repeat(501)));
-  assert.throws(()=>parseRows("x".repeat(1024*1024+1)));
+test("extracts accounts from noisy wrapped text and trailing URLs",()=>{
+  const noisy = [
+    "\\=== 使用说明 ===\\",
+    "售出后不退不换。邮箱密码2fa 都正确才会上架，1、不会用不在售后范围！\\",
+    "\\",
+    "\\=== 卡密内容 ===\\",
+    "first@example.org----P@ss!w0rd&More----"+seed+"----https\\://api.example.test/getcode?id=first@example.org\\",
+    "\\",
+    "[second@example.org----fake----extra](mailto:ignored)\\*pass!----"+seed+"----https://api.example.test/getcode?id=second@example.org\\",
+    "备注 third@example.org 不应作为账号",
+    "third@example.org----abc#DEF%^----"+seed+"——备注\\",
+    "\\= end =\\",
+  ].join("\r\n");
+  const rows = parseRows(noisy);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map(r=>[r.line,r.email,r.password,r.twofa,r.error]), [
+    [5,"first@example.org","P@ss!w0rd&More",seed,""],
+    [7,"second@example.org","fake----extra*pass!",seed,""],
+    [9,"third@example.org","abc#DEF%^",seed,""],
+  ]);
+  const compact = parseRows("说明\\one@example.org----p&1----"+seed+"----https\\://api.example.test/x?id=one@example.org\\two@example.org----p#2----"+seed);
+  assert.deepEqual(compact.map(r=>r.email), ["one@example.org","two@example.org"]);
+  assert.equal(compact[0].password, "p&1");
+  assert.equal(compact[1].password, "p#2");
+});
+test("ignores unrelated lines and enforces batch limits",()=>{
+  assert.deepEqual(parseRows("broken\n说明"), []);
+  assert.doesNotThrow(()=>parseRows("无关说明\n".repeat(5000)));
+  for (const row of ["one@example.org--------"+seed,"one@example.org----p----0000"]) assert.ok(parseRows(row)[0].error);
+  assert.throws(()=>parseRows(Array.from({length:501},(_,i)=>"u"+i+"@example.org----p----"+seed).join("\n")),/500/);
+  assert.throws(()=>parseRows("x".repeat(1024*1024+1)),/1 MiB/);
+});
+test("keeps browser password managers from filling the OAuth filter",()=>{
+  const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  const search=(html.match(/<input[^>]*id="search"[^>]*>/)||[""])[0];
+  const key=(html.match(/<input[^>]*id="key"[^>]*>/)||[""])[0];
+  assert.ok(search.includes('autocomplete="off"') && search.includes("readonly") && search.includes("data-lpignore"));
+  assert.ok(key.includes('autocomplete="new-password"'));
+  assert.match(app,/searchInput\.value = ""/);
+  assert.match(app,/searchInput\.addEventListener\("focus", unlockSearch\)/);
 });

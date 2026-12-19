@@ -2,37 +2,37 @@
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Better CPA</title><style>/*CSS*/</style></head>
 <body><main>
-<header><div class="brand"><svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#107761"/><path d="M10 11h14a5 5 0 010 10H15m-5 8h15a5 5 0 000-10H15" stroke="white" stroke-width="3" fill="none" stroke-linecap="round"/></svg><h1>Better CPA</h1></div>
-<div class="line"><span id="session" class="badge" hidden></span><input id="key" type="password" autocomplete="off" placeholder="CPA 管理密钥 · 仅本页" aria-label="CPA 管理密钥" hidden><button id="refresh">刷新</button></div></header>
-<nav><button data-tab="dashboard" class="selected">账号巡检</button><button data-tab="importer">凭证导入</button><button data-tab="linker">账号关联</button></nav>
+<header class="topbar"><div class="brand"><svg viewBox="0 0 40 40" width="42" height="42" aria-hidden="true"><defs><linearGradient id="brandGradient" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#16a085"/><stop offset="1" stop-color="#075e50"/></linearGradient></defs><rect width="40" height="40" rx="13" fill="url(#brandGradient)"/><path d="M10 11h14a5 5 0 010 10H15m-5 8h15a5 5 0 000-10H15" stroke="white" stroke-width="3" fill="none" stroke-linecap="round"/></svg><div><h1>Better CPA</h1><p class="tagline">账号凭据 · 授权关联 · 自动巡检</p></div></div>
+<div class="line account-tools"><span id="session" class="badge" hidden></span><input id="key" type="password" name="better-cpa-access-key-3f8c" autocomplete="new-password" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="CPA 管理密钥 · 仅本页" aria-label="CPA 管理密钥" hidden><button id="refresh" class="primary">刷新</button></div></header>
+<nav class="tabs" aria-label="功能导航"><button data-tab="dashboard" class="selected">账号巡检</button><button data-tab="importer">凭证导入</button><button data-tab="linker">账号关联</button></nav>
 <div role="status" id="message" hidden></div>
 <section id="dashboard">
-<div class="stats"><div>Codex 账号<strong id="count">—</strong></div><div>已启用<strong id="onCount">—</strong></div><div>已停用<strong id="offCount">—</strong></div><div>使用 SIWC<strong id="siwcCount">—</strong></div></div>
-<div class="box"><div class="spread"><h2>定时巡检</h2><div class="line"><label>参考模型 <select id="model"></select></label><button id="save" class="primary">保存计划</button></div></div>
+<div class="stats"><div class="stat"><span>Codex 账号</span><strong id="count">—</strong><small>已发现认证文件</small></div><div class="stat good"><span>已启用</span><strong id="onCount">—</strong><small>当前可用账号</small></div><div class="stat muted"><span>已停用</span><strong id="offCount">—</strong><small>等待检查或已处理</small></div><div class="stat accent"><span>使用 SIWC</span><strong id="siwcCount">—</strong><small>已绑定授权方式</small></div></div>
+<div class="box"><div class="spread section-head"><div><span class="eyebrow">SCHEDULED CHECK</span><h2>定时巡检</h2></div><div class="line"><label>参考模型 <select id="model"></select></label><button id="save" class="primary">保存计划</button></div></div>
 <div class="plans">
-<div><label><input type="checkbox" id="active"> 已启用账号</label><p>检测出风险时停用</p>
+<div class="plan"><label><input type="checkbox" id="active"> 已启用账号</label><p>检测出风险时停用</p>
 <div class="spread"><label>每 <input type="number" id="activeMin" value="60" min="1" max="10080"> 分钟</label><button data-run="active">立即检查</button></div><small id="activeNext">未开启</small></div>
-<div><label><input type="checkbox" id="inactive"> 已停用账号</label><p>恢复正常时启用，包含手动停用的账号</p>
+<div class="plan"><label><input type="checkbox" id="inactive"> 已停用账号</label><p>恢复正常时启用，包含手动停用的账号</p>
 <div class="spread"><label>每 <input type="number" id="inactiveMin" value="240" min="1" max="10080"> 分钟</label><button data-run="inactive">立即检查</button></div><small id="inactiveNext">未开启</small></div>
 </div>
-<div class="spread"><span id="runStatus">暂无巡检记录</span><button id="cancel" hidden>停止本轮</button><label><input type="checkbox" id="apply"> 立即检查时同步启停</label></div>
-<p>定时任务会自动启停。每个账号使用 1 次 SIWC 请求或 3 次模型指纹请求，均消耗额度。指纹不一致仅代表疑似风险，置信度低于 90% 时保持原状。</p>
+<div class="spread run-row"><span id="runStatus">暂无巡检记录</span><button id="cancel" hidden>停止本轮</button><label><input type="checkbox" id="apply"> 立即检查时同步启停</label></div>
+<p class="hint">定时任务会自动启停。每个账号使用 1 次 SIWC 请求或 3 次模型指纹请求，均消耗额度。指纹不一致仅代表疑似风险，置信度低于 90% 时保持原状。</p>
 <small id="ready"></small></div>
-<div class="box"><div class="spread"><h2>OAuth 认证文件</h2><input type="search" id="search" placeholder="筛选邮箱或文件名" aria-label="筛选邮箱或文件名"></div>
-<div class="scroll"><table><thead><tr><th>账号 / 文件</th><th>状态</th><th>检测方式</th><th>最近结果</th><th>授权与关联</th></tr></thead><tbody id="accounts"></tbody></table></div></div>
+<div class="box"><div class="spread section-head"><div><span class="eyebrow">OAUTH FILES</span><h2>OAuth 认证文件</h2></div><div class="search-field"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input type="search" id="search" name="better-cpa-oauth-filter-7c1e" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" readonly data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="筛选邮箱或文件名" aria-label="筛选邮箱或文件名"></div></div>
+<div class="scroll table-wrap"><table><thead><tr><th>账号 / 文件</th><th>状态</th><th>检测方式</th><th>最近结果</th><th>授权与关联</th></tr></thead><tbody id="accounts"></tbody></table></div></div>
 </section>
-<section id="importer" hidden><div class="box"><h2>CPA Credential Importer</h2>
-<p>粘贴 JSON 对象、数组或混合文本。每批最多 2 MiB、200 条记录。预览后确认写入当前 CPA。</p>
-<textarea id="json" autocomplete="off" spellcheck="false" placeholder='{"type":"codex","email":"user@example.com",…}'></textarea>
-<div class="line"><button id="preview">预览拆分</button><button id="import" class="primary" disabled>导入 CPA</button><button id="clear">清空</button></div>
+<section id="importer" hidden><div class="box"><div class="section-head"><div><span class="eyebrow">CREDENTIAL IMPORTER</span><h2>CPA Credential Importer</h2></div><p class="hint">粘贴 JSON 对象、数组或混合文本。每批最多 2 MiB、200 条记录，确认预览后写入当前 CPA。</p></div>
+<textarea id="json" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder='{"type":"codex","email":"user@example.com",…}'></textarea>
+<div class="line action-row"><button id="preview" class="primary">预览拆分</button><button id="import" disabled>导入 CPA</button><button id="clear">清空</button></div>
 <pre id="previewText"></pre></div></section>
-<section id="linker" hidden><div class="box"><h2>关联已添加的 OAuth 文件</h2><p>每行一条，支持 Markdown 邮箱链接。粘贴时自动解析并清空。关联时密码和 2FA 密钥会在服务端加密保存，仅用于自动绑定 SIWC 和自动重新登录，不会在页面或状态接口中回显；解除关联会删除密文。2FA 验证码按 <a href="https://2fa.fun/" target="_blank" rel="noopener noreferrer">2fa.fun</a> 相同的标准 TOTP（SHA-1、30 秒、6 位）在插件内生成。</p>
-<textarea id="paste" autocomplete="off" spellcheck="false" placeholder="账号邮箱----密码----2FA 密钥" aria-label="账号关联文本"></textarea>
-<div class="line"><button id="link" class="primary" disabled>保存关联</button><button id="reset">清空结果</button></div>
-<div class="scroll"><table><thead><tr><th>行</th><th>邮箱</th><th>凭据</th><th>匹配结果</th></tr></thead><tbody id="matches"></tbody></table></div>
+<section id="linker" hidden><div class="box linker-box"><div class="section-head"><div><span class="eyebrow">ACCOUNT LINKING</span><h2>关联已添加的 OAuth 文件</h2></div><span class="badge normal">智能提取</span></div>
+<p class="hint">直接粘贴整段卡密或聊天文本即可。说明文字、分组标题、Markdown 转义、末尾接码链接及装饰符号都会被自动剥离，只保留可识别的账号记录。关联时密码和 2FA 密钥会在服务端加密保存，仅用于自动绑定 SIWC 和自动重新登录，不会在页面或状态接口中回显；解除关联会删除密文。2FA 验证码按 <a href="https://2fa.fun/" target="_blank" rel="noopener noreferrer">2fa.fun</a> 相同的标准 TOTP（SHA-1、30 秒、6 位）在插件内生成。</p>
+<textarea id="paste" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="直接粘贴整段内容，支持：邮箱----密码----2FA 密钥----接码链接" aria-label="账号关联文本"></textarea>
+<div class="line action-row"><button id="link" class="primary" disabled>保存关联</button><button id="reset">清空结果</button></div>
+<div class="scroll table-wrap"><table><thead><tr><th>来源行</th><th>邮箱</th><th>凭据</th><th>匹配结果</th></tr></thead><tbody id="matches"></tbody></table></div>
 </div></section>
-<dialog id="oauth"><h2 id="flowTitle">授权</h2><p id="target"></p><a id="authorize" target="_blank" rel="noopener noreferrer">打开官方授权页 ↗</a>
-<p>自动登录失败时可在此手动完成授权。请完成登录及身份验证；如果浏览器停在本机回调页面，请将完整地址粘贴到下方。</p>
-<input type="password" autocomplete="off" placeholder="回调地址" id="callback"><p id="flowStatus"></p>
-<div class="line"><button id="send" class="primary">提交回调</button><button id="close">关闭</button></div></dialog>
+<dialog id="oauth"><div class="dialog-head"><span class="eyebrow">OPENAI OAUTH</span><h2 id="flowTitle">授权</h2></div><p id="target"></p><a id="authorize" target="_blank" rel="noopener noreferrer">打开官方授权页 ↗</a>
+<p class="hint">自动登录失败时可在此手动完成授权。请完成登录及身份验证；如果浏览器停在本机回调页面，请将完整地址粘贴到下方。</p>
+<input type="password" autocomplete="off" name="better-cpa-oauth-callback-52d1" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" placeholder="回调地址" id="callback"><p id="flowStatus"></p>
+<div class="line action-row"><button id="send" class="primary">提交回调</button><button id="close">关闭</button></div></dialog>
 </main><script>/*PARSE*/</script><script>/*JS*/</script></body></html>

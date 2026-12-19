@@ -1,7 +1,10 @@
 "use strict";
 
+const EMAIL_PATTERN = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+/gi;
+const URL_PATTERN = /^(?:(?:https?|socks5h?|ftp)\\?:\/\/|www\.)/i;
+
 function unescapeMarkdown(value) {
-  return value.replace(/\\([*_\[\]\\])/g, "$1");
+  return String(value ?? "").replace(/\\([*_\[\]\\])/g, "$1");
 }
 
 // Accept the same Base32 forms as 2fa.fun/otplib: any case, spaces, hyphens,
@@ -15,25 +18,108 @@ function normalizeTwoFA(raw) {
   return unpadded;
 }
 
+function cleanField(raw) {
+  let value = String(raw ?? "").trim();
+  value = value.replace(/^\\+|\\+$/g, "").trim();
+  return value.replace(/^["'`]+|["'`]+$/g, "").trim();
+}
+
+function extractTwoFA(raw) {
+  let value = cleanField(raw);
+  if (!value || URL_PATTERN.test(value)) return "";
+  let direct = normalizeTwoFA(value);
+  if (direct) return direct;
+  value = value.replace(/^(?:2FA|TOTP|OTP)\s*[:：=]\s*/i, "");
+  direct = normalizeTwoFA(value);
+  if (direct) return direct;
+  const tokens = value.match(/[A-Za-z2-7][A-Za-z2-7 \t-]{7,143}={0,6}/g) || [];
+  for (const token of tokens) {
+    const normalized = normalizeTwoFA(token);
+    if (normalized) return normalized;
+  }
+  return "";
+}
+
+function unwrapMailtoLinks(line) {
+  return line.replace(/\[([^\]\r\n]+)\]\(mailto:[^)\r\n]*\)/gi, "$1");
+}
+
+function accountStarts(line) {
+  const starts = [];
+  EMAIL_PATTERN.lastIndex = 0;
+  let match;
+  while ((match = EMAIL_PATTERN.exec(line))) {
+    const separator = match[0].indexOf("----");
+    const emailLength = separator > 0 ? separator : match[0].length;
+    const after = line.slice(match.index + emailLength, match.index + emailLength + 16);
+    if (/^\s*----/.test(after)) starts.push(match.index);
+  }
+  return starts;
+}
+
+function parseCandidate(candidate, lineNumber) {
+  const parts = candidate.split("----");
+  const email = cleanField(parts[0]).replace(/^\\+/, "").toLowerCase();
+  const validEmail = /^[^\s@<>[\]]+@[^\s@<>[\]]+\.[^\s@<>[\]]+$/.test(email) && email.length <= 254;
+
+  let totpIndex = -1;
+  let twofa = "";
+  for (let index = parts.length - 1; index >= 2; index--) {
+    const field = cleanField(parts[index]);
+    if (URL_PATTERN.test(field)) continue;
+    const found = extractTwoFA(field);
+    if (found) {
+      totpIndex = index;
+      twofa = found;
+      break;
+    }
+  }
+
+  const passwordParts = totpIndex >= 2 ? parts.slice(1, totpIndex) : [];
+  const password = passwordParts.join("----");
+  let error = "";
+  if (!validEmail) error = "请检查邮箱和分隔符";
+  else if (totpIndex < 2) error = "2FA 格式无效";
+  else if (!password || passwordParts[0] === "" || passwordParts.at(-1) === "" || password.length > 4096) error = "密码为空或过长";
+  else if (!twofa) error = "2FA 格式无效";
+
+  return {
+    line: lineNumber,
+    email: validEmail ? email : "",
+    password: error ? "" : unescapeMarkdown(password),
+    twofa: error ? "" : twofa,
+    error,
+  };
+}
+
+// Tolerates arbitrary wrapping text, Markdown-escaped links, trailing verification URLs,
+// decorative backslashes, and multiple records on one line. Only credential-like
+// records are returned; unrelated lines are discarded instead of becoming errors.
 function parseRows(text) {
+  text = String(text ?? "");
   if (text.length > 1024 * 1024) throw Error("粘贴内容超过 1 MiB");
-  const seen = new Set(), rows = [];
-  for (const [index, raw] of text.split(/\r\n?|\n/).entries()) {
-    if (!raw.trim()) continue;
-    if (rows.length === 500) throw Error("每次最多解析 500 行");
-    let line = raw.trim().replace(/^\[([^\]\n]+)\]\(mailto:[^)\n]*\)/i, "$1");
-    const first = line.indexOf("----"), last = line.lastIndexOf("----");
-    const email = first < 0 ? "" : line.slice(0, first).trim().toLowerCase();
-    const validEmail = /^[^\s@<>[\]]+@[^\s@<>[\]]+\.[^\s@<>[\]]+$/.test(email) && email.length <= 254;
-    const password = first >= 0 && last > first ? unescapeMarkdown(line.slice(first + 4, last)) : "";
-    const twofa = last >= 0 ? normalizeTwoFA(line.slice(last + 4)) : "";
-    let error = "";
-    if (!validEmail || first === last) error = "请检查邮箱和分隔符";
-    else if (password.length === 0 || password.length > 4096) error = "密码为空或过长";
-    else if (!twofa) error = "2FA 格式无效";
-    else if (seen.has(email)) error = "重复行";
-    else seen.add(email);
-    rows.push({line: index + 1, email: validEmail ? email : "", password: error ? "" : password, twofa: error ? "" : twofa, error});
+  const seen = new Set();
+  const rows = [];
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+
+  for (const [lineIndex, rawLine] of lines.entries()) {
+    const line = unwrapMailtoLinks(rawLine);
+    const starts = accountStarts(line);
+    for (let index = 0; index < starts.length; index++) {
+      if (rows.length === 500) throw Error("每次最多解析 500 条账号记录");
+      const candidate = line.slice(starts[index], starts[index + 1] ?? line.length).trim();
+      const row = parseCandidate(candidate, lineIndex + 1);
+      if (!row.error) {
+        if (seen.has(row.email)) {
+          row.error = "重复行";
+          row.password = "";
+          row.twofa = "";
+        } else {
+          seen.add(row.email);
+        }
+      }
+      rows.push(row);
+    }
   }
   return rows;
 }
