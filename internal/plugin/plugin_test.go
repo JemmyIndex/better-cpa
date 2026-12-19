@@ -216,6 +216,92 @@ func TestDisabledFingerprintAndMissingBinding(t *testing.T) {
 	}
 }
 
+func TestExplicitDiagnosticModes(t *testing.T) {
+	setup(t)
+	host = func(method string, payload any) (json.RawMessage, error) {
+		if method != "host.auth.get" {
+			t.Fatalf("unexpected host call %s", method)
+		}
+		index := payload.(map[string]string)["auth_index"]
+		switch index {
+		case "siwc-configured":
+			return json.RawMessage(`{"json":{"use_siwc":true,"access_token":"outer-fp","siwc":{"access_token":"inner-fp","refresh_token":"refresh","client_id":"client"}}}`), nil
+		case "fingerprint-configured":
+			return json.RawMessage(`{"json":{"use_siwc":false,"access_token":"outer","siwc":{"access_token":"inner-si","refresh_token":"refresh","client_id":"client"}}}`), nil
+		default:
+			return nil, errors.New("unexpected account")
+		}
+	}
+	calls := map[string]int{}
+	prev := diagnosticClient
+	defer func() { diagnosticClient = prev }()
+	diagnosticClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Host == "chatgpt.com" && r.Header.Get("Authorization") == "Bearer outer-fp":
+			calls["fingerprint"]++
+			data := `data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"` + strings.Repeat("12 150 260 ", 500) + `"}]}]}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+		case r.URL.Host == "api.openai.com" && r.Header.Get("Authorization") == "Bearer inner-si":
+			calls["siwc"]++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{}}\n"))}, nil
+		default:
+			t.Fatalf("unexpected diagnostic route: %s %s", r.URL.String(), r.Header.Get("Authorization"))
+			return nil, errors.New("unexpected route")
+		}
+	})}
+
+	fp := credential{index: "siwc-configured"}
+	if r := inspectMode(context.Background(), &fp, "gpt-5.4", "fingerprint"); r.Method != "指纹" || calls["fingerprint"] != 3 {
+		t.Fatalf("forced fingerprint failed: %+v calls=%v", r, calls)
+	}
+	siwcAccount := credential{index: "fingerprint-configured"}
+	if r := inspectMode(context.Background(), &siwcAccount, "gpt-5.4", "siwc"); r.Method != "SIWC" || r.Verdict != "normal" || calls["siwc"] != 1 {
+		t.Fatalf("forced SIWC failed: %+v calls=%v", r, calls)
+	}
+}
+
+func TestBatchRunSelection(t *testing.T) {
+	setup(t)
+	host = func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[{"id":"a","auth_index":"a","provider":"codex","email":"a@example.org"},{"id":"b","auth_index":"b","provider":"codex","email":"b@example.org"}]}`), nil
+		case "host.auth.get":
+			return json.RawMessage(`{"json":{"use_siwc":false,"access_token":"outer","siwc":{"access_token":"inner","refresh_token":"refresh","client_id":"client"}}}`), nil
+		default:
+			return nil, errors.New("unexpected host call")
+		}
+	}
+	prev := diagnosticClient
+	defer func() { diagnosticClient = prev }()
+	calls := 0
+	diagnosticClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer inner" {
+			t.Fatalf("unexpected batch route: %s", r.URL.String())
+		}
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{}}\n"))}, nil
+	})}
+	for _, body := range []string{`{"ids":[],"mode":"siwc"}`, `{"ids":["a"],"mode":"bad"}`, `{"ids":["a"],"mode":"siwc","apply":true}`} {
+		if r := run(managementRequest{Body: []byte(body)}); r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid batch request accepted: %s %d", body, r.StatusCode)
+		}
+	}
+	response := run(managementRequest{Body: []byte(`{"ids":["a"],"mode":"siwc"}`)})
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("batch run rejected: %d %s", response.StatusCode, response.Body)
+	}
+	tasks.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 || state.Report.Group != "selected" || state.Report.Mode != "siwc" || state.Report.Total != 1 || state.Report.Done != 1 || state.Report.Apply {
+		t.Fatalf("unexpected batch report: calls=%d report=%+v", calls, state.Report)
+	}
+	if len(state.History["a"]) != 1 || state.History["a"][0].Method != "SIWC" || state.History["a"][0].Verdict != "normal" || len(state.History["b"]) != 0 {
+		t.Fatalf("unexpected batch history: %+v", state.History)
+	}
+}
+
 func TestTimerAndStop(t *testing.T) {
 	setup(t)
 	signal := make(chan struct{}, 1)

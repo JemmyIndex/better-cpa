@@ -106,9 +106,19 @@ var diagnosticClient = &http.Client{
 }
 
 func request(ctx context.Context, a credential, m metadata, model, instructions, prompt string) (responseBody, error) {
+	mode := "fingerprint"
+	if a.UseSIWC {
+		mode = "siwc"
+	}
+	return requestMode(ctx, a, m, model, instructions, prompt, mode)
+}
+
+// requestMode keeps automatic inspections on CPA's normal route while allowing
+// explicit fingerprint or SIWC diagnostics for accounts whose configured mode differs.
+func requestMode(ctx context.Context, a credential, m metadata, model, instructions, prompt, mode string) (responseBody, error) {
 	var out responseBody
 	limit := 3 * time.Minute
-	if a.UseSIWC {
+	if mode == "siwc" {
 		limit = time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -117,15 +127,19 @@ func request(ctx context.Context, a credential, m metadata, model, instructions,
 		return out, ctx.Err()
 	}
 	body := map[string]any{"model": model, "store": false, "stream": true, "input": []map[string]string{{"role": "user", "content": prompt}}}
-	if !a.UseSIWC {
+	if mode != "siwc" {
 		body["instructions"] = instructions
 	}
 	headers := http.Header{"Content-Type": {"application/json"}, "Accept": {"text/event-stream"}, "User-Agent": {"better-cpa/" + pluginVersion}}
-	if !a.Disabled {
+	configuredMode := "fingerprint"
+	if a.UseSIWC {
+		configuredMode = "siwc"
+	}
+	if !a.Disabled && mode == configuredMode {
 		return executeResponse(ctx, a, model, body, headers)
 	}
 	endpoint, token := "https://chatgpt.com/backend-api/codex/responses", m.Access
-	if a.UseSIWC {
+	if mode == "siwc" {
 		endpoint, token = "https://api.openai.com/v1/responses", m.SIWC.Access
 	} else if m.AccountID != "" {
 		headers.Set("Chatgpt-Account-Id", m.AccountID)
@@ -159,14 +173,29 @@ func request(ctx context.Context, a credential, m metadata, model, instructions,
 }
 
 func inspect(ctx context.Context, a *credential, model string) finding {
+	return inspectMode(ctx, a, model, "")
+}
+
+func inspectMode(ctx context.Context, a *credential, model, mode string) finding {
 	r := finding{Method: "—", Verdict: "unknown", Model: model, Action: "保持原状", At: time.Now().UTC()}
 	m := a.read()
 	if !a.Known {
 		r.Detail = "无法确认 SIWC 配置"
 		return r
 	}
+	if mode == "" {
+		if a.UseSIWC {
+			mode = "siwc"
+		} else {
+			mode = "fingerprint"
+		}
+	}
+	if mode != "siwc" && mode != "fingerprint" {
+		r.Detail = "测试类型无效"
+		return r
+	}
 	r.Method = "指纹"
-	if a.UseSIWC {
+	if mode == "siwc" {
 		r.Method = "SIWC"
 	}
 	if a.cooldown {
@@ -177,17 +206,17 @@ func inspect(ctx context.Context, a *credential, model string) finding {
 		r.Detail = "停用账号配置了单独代理，已跳过"
 		return r
 	}
-	if a.UseSIWC {
+	if mode == "siwc" {
 		if !a.Bound {
 			r.Detail = "SIWC 绑定不完整"
 			return r
 		}
-		r.Verdict, r.Detail = siwc(request(ctx, *a, m, model, "", "Reply with OK."))
+		r.Verdict, r.Detail = siwc(requestMode(ctx, *a, m, model, "", "Reply with OK.", "siwc"))
 		return r
 	}
 	replies := make([]fingerprint.Reply, 0, fingerprint.ChallengeCount)
 	for _, c := range fingerprint.Challenges() {
-		out, err := request(ctx, *a, m, model, c.Instructions, c.Prompt)
+		out, err := requestMode(ctx, *a, m, model, c.Instructions, c.Prompt, "fingerprint")
 		if err != nil || !out.completed() {
 			r.Detail = "指纹请求失败或未完成"
 			return r

@@ -2,7 +2,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {parseRows,matchedFiles,normalizeTwoFA,accountActions} = require("../internal/plugin/web/parse.js");
+const {parseRows,matchedFiles,normalizeTwoFA,accountActions,filterAccounts} = require("../internal/plugin/web/parse.js");
 const seed = "A".repeat(32);
 test("parses credentials in memory without displaying them",()=>{
   const input = "[ONE@example.org----fake](mailto:ONE@example.org----fake)\\*pass!----"+seed+
@@ -73,6 +73,28 @@ test("ignores unrelated lines and enforces batch limits",()=>{
   for (const row of ["one@example.org--------"+seed,"one@example.org----p----0000"]) assert.ok(parseRows(row)[0].error);
   assert.throws(()=>parseRows(Array.from({length:501},(_,i)=>"u"+i+"@example.org----p----"+seed).join("\n")),/500/);
   assert.throws(()=>parseRows("x".repeat(1024*1024+1)),/1 MiB/);
+});
+test("filters OAuth accounts by state and free text",()=>{
+  const accounts=[
+    {id:"a.json",email:"alpha@example.org",name:"alpha.json",disabled:false},
+    {id:"b.json",email:"beta@example.org",name:"beta.json",disabled:true},
+    {id:"c.json",email:"gamma@example.org",name:"gamma.json",disabled:false},
+  ];
+  assert.deepEqual(filterAccounts(accounts,"","active").map(a=>a.id),["a.json","c.json"]);
+  assert.deepEqual(filterAccounts(accounts,"","inactive").map(a=>a.id),["b.json"]);
+  assert.deepEqual(filterAccounts(accounts,"beta","").map(a=>a.id),["b.json"]);
+  assert.deepEqual(filterAccounts(accounts,"gamma","inactive"),[]);
+});
+test("supports OAuth batch selection and actions in the dashboard",()=>{
+  const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  for (const id of ["statusFilter","selectAll","batchBar","selectedCount","clearSelection"]) assert.ok(html.includes('id="'+id+'"'),id);
+  for (const action of ['data-batch-test="fingerprint"','data-batch-test="siwc"','data-batch-auto="siwc"','data-batch-auto="relogin"']) assert.ok(html.includes(action),action);
+  assert.match(app,/filterAccounts\(accounts, q, status\)/);
+  assert.match(app,/api\("run", \{ids, mode\}\)/);
+  assert.match(app,/api\("automation", \{ids, action\}\)/);
+  assert.match(app,/data-batch-test/);
+  assert.match(app,/data-batch-auto/);
 });
 test("keeps browser password managers from filling the OAuth filter",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,12 +33,21 @@ func (c config) valid() bool {
 
 type report struct {
 	Group    string    `json:"group"`
+	Mode     string    `json:"mode,omitempty"`
 	Apply    bool      `json:"apply"`
 	Done     int       `json:"done"`
 	Total    int       `json:"total"`
 	Started  time.Time `json:"started,omitzero"`
 	Finished time.Time `json:"finished,omitzero"`
 	Error    string    `json:"error,omitempty"`
+}
+
+type sweepSpec struct {
+	group     string
+	mode      string
+	apply     bool
+	scheduled bool
+	ids       map[string]bool
 }
 type snapshot struct {
 	Config      config                         `json:"config"`
@@ -232,10 +242,31 @@ func schedule(req managementRequest) managementResponse {
 
 func run(req managementRequest) managementResponse {
 	var r struct {
-		Group string `json:"group"`
-		Apply bool   `json:"apply"`
+		Group string   `json:"group"`
+		Apply bool     `json:"apply"`
+		IDs   []string `json:"ids"`
+		Mode  string   `json:"mode"`
 	}
-	if json.Unmarshal(req.Body, &r) != nil || (r.Group != "active" && r.Group != "inactive") {
+	if len(req.Body) > 512<<10 || json.Unmarshal(req.Body, &r) != nil {
+		return jsonError(400, "巡检请求无效")
+	}
+	if len(r.IDs) > 0 {
+		selected, err := normalizeSelection(r.IDs)
+		if err != nil || (r.Mode != "fingerprint" && r.Mode != "siwc") || r.Apply {
+			return jsonError(400, "无效批量测试请求")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !online || stop != nil {
+			return jsonError(409, "无法重复启动巡检")
+		}
+		if invalid {
+			return jsonError(500, storageError)
+		}
+		queueSelection(selected, r.Mode)
+		return jsonResponse(202, map[string]any{"started": true, "count": len(selected), "mode": r.Mode})
+	}
+	if r.Group != "active" && r.Group != "inactive" {
 		return jsonError(400, "无效巡检组")
 	}
 	mu.Lock()
@@ -250,20 +281,52 @@ func run(req managementRequest) managementResponse {
 	return jsonResponse(202, map[string]bool{"started": true})
 }
 
+func normalizeSelection(ids []string) ([]string, error) {
+	if len(ids) == 0 || len(ids) > 500 {
+		return nil, errors.New("请选择 1 至 500 个账号")
+	}
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 512 {
+			return nil, errors.New("账号选择无效")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, nil
+}
+
 func queue(group string, apply, scheduled bool) {
+	queueSweep(sweepSpec{group: group, apply: apply, scheduled: scheduled})
+}
+
+func queueSelection(ids []string, mode string) {
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	queueSweep(sweepSpec{group: "selected", mode: mode, ids: selected})
+}
+
+func queueSweep(spec sweepSpec) {
 	disarm()
 	ctx, cancel := context.WithCancel(context.Background())
 	stop = cancel
-	state.Report = report{Group: group, Apply: apply, Started: time.Now().UTC()}
+	state.Report = report{Group: spec.group, Mode: spec.mode, Apply: spec.apply, Started: time.Now().UTC()}
 	tasks.Add(1)
-	go sweep(ctx, group, state.Config.Model, apply, scheduled)
+	go sweep(ctx, spec, state.Config.Model)
 }
 
 func needsChange(disabled bool, verdict string) bool {
 	return disabled && verdict == "normal" || !disabled && verdict == "risk"
 }
 
-func sweep(ctx context.Context, group, model string, apply, scheduled bool) {
+func sweep(ctx context.Context, spec sweepSpec, model string) {
 	defer tasks.Done()
 	failure := ""
 	defer func() {
@@ -280,9 +343,9 @@ func sweep(ctx context.Context, group, model string, apply, scheduled bool) {
 		now := time.Now().UTC()
 		state.Report.Finished = now
 		state.Report.Error = failure
-		if scheduled {
+		if spec.scheduled {
 			p := &state.Config.Active
-			if group == "inactive" {
+			if spec.group == "inactive" {
 				p = &state.Config.Inactive
 			}
 			p.Next = now.Add(time.Duration(p.Minutes) * time.Minute)
@@ -290,7 +353,7 @@ func sweep(ctx context.Context, group, model string, apply, scheduled bool) {
 		persist()
 		arm()
 	}()
-	if apply {
+	if spec.apply {
 		if err := verifyHost(ctx); err != nil {
 			failure = err.Error()
 			return
@@ -301,7 +364,12 @@ func sweep(ctx context.Context, group, model string, apply, scheduled bool) {
 		failure = err.Error()
 		return
 	}
-	selected := slices.DeleteFunc(auths, func(a credential) bool { return a.Disabled != (group == "inactive") })
+	selected := auths
+	if spec.ids != nil {
+		selected = slices.DeleteFunc(auths, func(a credential) bool { return !spec.ids[a.ID] })
+	} else {
+		selected = slices.DeleteFunc(auths, func(a credential) bool { return a.Disabled != (spec.group == "inactive") })
+	}
 	mu.Lock()
 	state.Report.Total = len(selected)
 	ready := persist()
@@ -314,13 +382,13 @@ func sweep(ctx context.Context, group, model string, apply, scheduled bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		r := inspect(ctx, &a, model)
+		r := inspectMode(ctx, &a, model, spec.mode)
 		if ctx.Err() != nil {
 			return
 		}
 		if needsChange(a.Disabled, r.Verdict) {
 			r.Action = "仅检测"
-			if apply {
+			if spec.apply {
 				r.Action = change(ctx, a)
 			}
 		}

@@ -34,14 +34,21 @@ func cancelAutomationLocked() {
 
 func startAutomation(req managementRequest) managementResponse {
 	var in struct {
-		ID     string `json:"id"`
-		Action string `json:"action"`
+		ID     string   `json:"id"`
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"`
 	}
-	if len(req.Body) > 16<<10 || json.Unmarshal(req.Body, &in) != nil {
+	if len(req.Body) > 512<<10 || json.Unmarshal(req.Body, &in) != nil {
 		return jsonError(400, "自动化请求无效")
 	}
+	if in.Action != "siwc" && in.Action != "relogin" {
+		return jsonError(400, "请选择账号及自动化类型")
+	}
+	if len(in.IDs) > 0 {
+		return startAutomationBatch(in.IDs, in.Action)
+	}
 	in.ID = strings.TrimSpace(in.ID)
-	if in.ID == "" || len(in.ID) > 512 || (in.Action != "siwc" && in.Action != "relogin") {
+	if in.ID == "" || len(in.ID) > 512 {
 		return jsonError(400, "请选择账号及自动化类型")
 	}
 
@@ -108,6 +115,41 @@ func startAutomation(req managementRequest) managementResponse {
 
 	go runAutomation(ctx, in.ID, email, credential, in.Action)
 	return jsonResponse(202, map[string]any{"started": true, "action": in.Action})
+}
+
+// startAutomationBatch reuses the single-account validation and persistence path,
+// so batch requests keep the same credential, duplicate-task and cancellation rules.
+func startAutomationBatch(ids []string, action string) managementResponse {
+	if len(ids) == 0 || len(ids) > 500 {
+		return jsonError(400, "请选择 1 至 500 个账号")
+	}
+	clean := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 512 {
+			return jsonError(400, "批量自动化账号无效")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean = append(clean, id)
+	}
+	started, skipped := 0, 0
+	for _, id := range clean {
+		body, _ := json.Marshal(map[string]string{"id": id, "action": action})
+		response := startAutomation(managementRequest{Body: body})
+		switch response.StatusCode {
+		case http.StatusAccepted:
+			started++
+		case http.StatusBadRequest, http.StatusConflict:
+			skipped++
+		default:
+			return jsonError(500, "批量启动自动化失败")
+		}
+	}
+	return jsonResponse(http.StatusAccepted, map[string]any{"started": started, "skipped": skipped, "action": action})
 }
 
 func cancelAutomation(req managementRequest) managementResponse {

@@ -132,6 +132,15 @@ function matchedFiles(rows, accounts) {
   });
 }
 
+function filterAccounts(accounts, query = "", status = "") {
+  const needle = String(query || "").trim().toLowerCase();
+  return (accounts || []).filter(account => {
+    if (status === "active" && account.disabled) return false;
+    if (status === "inactive" && !account.disabled) return false;
+    return ((account.email || "") + " " + (account.name || "")).toLowerCase().includes(needle);
+  });
+}
+
 // Binding is only offered for known, unbound SIWC credentials. Re-login is
 // only offered when CPA explicitly reports that automatic renewal needs it.
 function accountActions(a) {
@@ -141,4 +150,4 @@ function accountActions(a) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = {parseRows, matchedFiles, normalizeTwoFA, accountActions};
+if (typeof module !== "undefined") module.exports = {parseRows, matchedFiles, normalizeTwoFA, accountActions, filterAccounts};

@@ -37,6 +37,7 @@ if (panelSession) {
   $("refresh").textContent = "连接 / 刷新";
 }
 let current, rows = [], polling, flow, dirty = false, sequence = 0;
+const selectedAccounts = new Set();
 function notice(message, warn = false) {
   $("message").textContent = message;
   $("message").hidden = !message;
@@ -95,14 +96,34 @@ function btn(text, fn) {
   return b;
 }
 function date(s) {return s ? new Date(s).toLocaleString("zh-CN",{hour12:false}) : "—";}
+function updateBatchControls() {
+  if (!current) return;
+  const count = selectedAccounts.size, running = !!current.running, ready = !!current.ready;
+  $("selectedCount").textContent = count ? "已选择 "+count+" 个账号" : "未选择账号";
+  $("clearSelection").disabled = !count;
+  $("batchBar").classList.toggle("selected", count > 0);
+  document.querySelectorAll("[data-batch-test]").forEach(b=>{ b.disabled = !count || running; });
+  document.querySelectorAll("[data-batch-auto]").forEach(b=>{ b.disabled = !count || !ready; });
+}
 function renderAccounts() {
   if (!current) return;
   const {accounts,state} = current;
   const tbody = $("accounts"), q = $("search").value.trim().toLowerCase();
+  const status = $("statusFilter").value;
+  const visible = filterAccounts(accounts, q, status);
   tbody.replaceChildren();
-  for (const a of accounts) {
-    if (!(a.email+" "+a.name).toLowerCase().includes(q)) continue;
-    const tr = tbody.insertRow(), id = tr.insertCell();
+  for (const a of visible) {
+    const tr = tbody.insertRow(), choose = tr.insertCell();
+    choose.className = "select-col";
+    const checkbox = node("input");
+    checkbox.type = "checkbox"; checkbox.checked = selectedAccounts.has(a.id);
+    checkbox.setAttribute("aria-label", "选择 " + (a.email || a.name));
+    checkbox.onchange = () => {
+      if (checkbox.checked) selectedAccounts.add(a.id); else selectedAccounts.delete(a.id);
+      updateBatchControls();
+    };
+    choose.append(checkbox);
+    const id = tr.insertCell();
     const linked = !!a.email && state.links[a.id] === a.email.trim().toLowerCase();
     id.append(node("b",a.email || "未提供邮箱"), node("small",a.name + (linked ? " · 已关联" : "")));
     tr.insertCell().append(node("span",a.disabled ? "已停用" : "已启用","badge "+(a.disabled?"":"normal")));
@@ -146,9 +167,14 @@ function renderAccounts() {
     }
   }
   if (!tbody.rows.length) {
-    const c = tbody.insertRow().insertCell(); c.colSpan=5;
-    c.textContent = q ? "没有符合条件的账号" : "暂无 Codex OAuth 文件，可先导入凭证。";
+    const c = tbody.insertRow().insertCell(); c.colSpan=6; c.className="empty";
+    c.textContent = status ? "当前状态下没有符合条件的账号" : q ? "没有符合条件的账号" : "暂无 Codex OAuth 文件，可先导入凭证。";
   }
+  const selectAll = $("selectAll");
+  const allVisible = visible.length > 0 && visible.every(a=>selectedAccounts.has(a.id));
+  const someVisible = visible.some(a=>selectedAccounts.has(a.id));
+  selectAll.disabled = !visible.length; selectAll.checked = allVisible; selectAll.indeterminate = someVisible && !allVisible;
+  updateBatchControls();
 }
 function renderMatches() {
   const tbody = $("matches");
@@ -174,6 +200,8 @@ async function refresh() {
   if (n !== sequence) return;
   current = data;
   const {accounts,state,running,ready,models,storage_error} = data;
+  const accountIDs = new Set(accounts.map(a=>a.id));
+  for (const id of selectedAccounts) if (!accountIDs.has(id)) selectedAccounts.delete(id);
   const c = state.config, r = state.report;
   $("count").textContent = accounts.length;
   $("offCount").textContent = accounts.filter(a=>a.disabled).length;
@@ -196,14 +224,40 @@ async function refresh() {
   $("save").disabled = running;
   $("cancel").hidden = !running;
   document.querySelectorAll("[data-run]").forEach(b=>b.disabled=running);
+  const runLabel = r.group==="selected" ? (r.mode==="siwc"?"批量 SIWC 测试":"批量指纹测试") : r.group==="active" ? "已启用组" : "已停用组";
+  const runMode = r.group==="selected" ? "" : (r.apply?"同步启停":"仅检测");
   $("runStatus").textContent = !r.started ? "暂无巡检记录" :
-    [r.group==="active"?"已启用组":"已停用组",r.apply?"同步启停":"仅检测",running?"检查中":"已结束",r.done+"/"+r.total,date(r.started),r.error].filter(Boolean).join(" · ");
+    [runLabel,runMode,running?"检查中":"已结束",r.done+"/"+r.total,date(r.started),r.error].filter(Boolean).join(" · ");
   renderAccounts();renderMatches();
   if (storage_error) notice(storage_error,true);
   clearTimeout(polling);
   const autoRunning = Object.values(state.automation || {}).some(x => x.state === "running");
   if (running || autoRunning) polling=setTimeout(()=>refresh().catch(e=>notice(e.message,true)),2500);
 }
+async function runBatchTest(mode) {
+  const ids = [...selectedAccounts];
+  if (!ids.length) return;
+  const label = mode==="siwc" ? "SIWC 测试" : "指纹测试";
+  const cost = mode==="siwc" ? "每个账号消耗 1 次模型请求。" : "每个账号最多消耗 3 次模型请求。";
+  if (!confirm("将对 "+ids.length+" 个账号执行"+label+"，"+cost+"继续？")) return;
+  const response = await api("run", {ids, mode});
+  selectedAccounts.clear(); renderAccounts();
+  notice("已开始"+label+"："+response.count+" 个账号");
+  await refresh();
+}
+async function runBatchAutomation(action) {
+  const ids = [...selectedAccounts];
+  if (!ids.length) return;
+  if (!current?.ready) return notice("请先配置服务端管理密钥，再执行自动化。", true);
+  const label = action==="siwc" ? "自动绑定 SIWC" : "自动重新登录";
+  if (!confirm("将为已选的 "+ids.length+" 个账号启动"+label+"，不符合条件或正在运行的账号会自动跳过。继续？")) return;
+  const response = await api("automation", {ids, action});
+  selectedAccounts.clear(); renderAccounts();
+  const skipped = response.skipped || 0;
+  notice("已启动 "+response.started+" 个"+label+"任务"+(skipped?"，跳过 "+skipped+" 个":""), response.started===0 || skipped>0);
+  await refresh();
+}
+
 for (const b of document.querySelectorAll("[data-tab]")) b.onclick=()=>{
   document.querySelectorAll("section").forEach(s=>s.hidden=s.id!==b.dataset.tab);
   document.querySelectorAll("[data-tab]").forEach(t=>t.classList.toggle("selected",t===b));
@@ -220,6 +274,27 @@ searchInput.addEventListener("focus", unlockSearch);
 searchInput.addEventListener("keydown", unlockSearch);
 searchInput.value = "";
 searchInput.oninput = renderAccounts;
+$("statusFilter").onchange = renderAccounts;
+$("selectAll").onchange = () => {
+  const visible = filterAccounts(current?.accounts || [], searchInput.value, $("statusFilter").value);
+  for (const a of visible) {
+    if ($("selectAll").checked) selectedAccounts.add(a.id); else selectedAccounts.delete(a.id);
+  }
+  renderAccounts();
+};
+$("clearSelection").onclick = () => { selectedAccounts.clear(); renderAccounts(); };
+document.querySelectorAll("[data-batch-test]").forEach(b => b.onclick = async () => {
+  b.disabled = true;
+  try { await runBatchTest(b.dataset.batchTest); }
+  catch(error) { notice(error.message, true); }
+  finally { updateBatchControls(); }
+});
+document.querySelectorAll("[data-batch-auto]").forEach(b => b.onclick = async () => {
+  b.disabled = true;
+  try { await runBatchAutomation(b.dataset.batchAuto); }
+  catch(error) { notice(error.message, true); }
+  finally { updateBatchControls(); }
+});
 window.addEventListener("pageshow", event => {
   if (!event.persisted) return;
   searchInput.value = ""; searchInput.readOnly = true; renderAccounts();

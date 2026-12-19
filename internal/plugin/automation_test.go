@@ -320,6 +320,34 @@ func TestAutomationSIWCAndRelogin(t *testing.T) {
 	}
 }
 
+func TestBatchAutomationAPI(t *testing.T) {
+	_, _, _ = setupAutomationFixture(t, false)
+	body, _ := json.Marshal(map[string]any{"ids": []string{"missing.json", "target.json"}, "action": "siwc"})
+	response := startAutomation(managementRequest{Body: body})
+	var summary struct {
+		Started int    `json:"started"`
+		Skipped int    `json:"skipped"`
+		Action  string `json:"action"`
+	}
+	if response.StatusCode != http.StatusAccepted || json.Unmarshal(response.Body, &summary) != nil || summary.Started != 1 || summary.Skipped != 1 || summary.Action != "siwc" {
+		t.Fatalf("batch siwc: %d %s", response.StatusCode, response.Body)
+	}
+	if status := waitForAutomation(t, "target.json"); status.State != "success" || status.Action != "siwc" {
+		t.Fatalf("batch siwc status: %+v", status)
+	}
+	body, _ = json.Marshal(map[string]any{"ids": []string{"target.json"}, "action": "relogin"})
+	response = startAutomation(managementRequest{Body: body})
+	if response.StatusCode != http.StatusAccepted || json.Unmarshal(response.Body, &summary) != nil || summary.Started != 1 || summary.Skipped != 0 {
+		t.Fatalf("batch relogin: %d %s", response.StatusCode, response.Body)
+	}
+	if status := waitForAutomation(t, "target.json"); status.State != "success" || status.Action != "relogin" {
+		t.Fatalf("batch relogin status: %+v", status)
+	}
+	if response := startAutomation(managementRequest{Body: []byte(`{"ids":[],"action":"siwc"}`)}); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty batch accepted: %d", response.StatusCode)
+	}
+}
+
 func TestAutomationManualStepFallback(t *testing.T) {
 	setupAutomationFixture(t, true)
 	body := []byte(`{"id":"target.json","action":"siwc"}`)
