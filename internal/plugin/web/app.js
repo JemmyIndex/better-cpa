@@ -39,6 +39,7 @@ if (panelSession) {
 let current, rows = [], polling, flow, dirty = false, sequence = 0;
 let accountPage = 1, accountPageSize = 9, accountDensity = "even";
 const selectedAccounts = new Set();
+const quotaState = new Map();
 function notice(message, warn = false) {
   $("message").textContent = message;
   $("message").hidden = !message;
@@ -135,6 +136,115 @@ function currentPageAccounts() {
   const list = visibleAccountList();
   const start = (accountPage - 1) * accountPageSize;
   return list.slice(start, start + accountPageSize);
+}
+function quotaPlanLabel(value) {
+  const key = String(value || "").trim().toLowerCase();
+  const labels = {
+    plus: "Plus", team: "Team", free: "Free", pro: "Pro 200", prolite: "Pro 100",
+    "pro-lite": "Pro 100", pro_lite: "Pro 100", promax: "Pro 500", "pro-max": "Pro 500",
+    pro_max: "Pro 500", self_serve_business_prolite: "Business Premium",
+  };
+  return labels[key] || String(value || "");
+}
+function quotaResetText(window) {
+  if (!window) return "";
+  let date = window.reset_at ? new Date(window.reset_at) : null;
+  if ((!date || Number.isNaN(date.getTime())) && Number.isFinite(window.reset_after_seconds)) {
+    date = new Date(Date.now() + window.reset_after_seconds * 1000);
+  }
+  if (!date || Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false});
+}
+function renderQuotaSection(a) {
+  const state = quotaState.get(a.id);
+  if (!state) return null;
+  const box = node("div", undefined, "af-quota");
+  const head = node("div", undefined, "af-quotaHead");
+  head.append(node("span", "额度", "af-healthLabel"));
+  if (state.status === "loading") {
+    head.append(node("span", "查询中…", "af-quotaUpdated"));
+    box.append(head, node("div", "正在查询额度…", "af-quotaMessage"));
+    return box;
+  }
+  if (state.status === "error") {
+    head.append(node("span", "查询失败", "af-quotaUpdated"));
+    box.append(head, node("div", "额度查询失败：" + (state.error || "未知错误"), "af-quotaMessage af-quotaError"));
+    return box;
+  }
+  const data = state.data || {};
+  if (data.fetched_at) head.append(node("span", "更新 " + shortDate(data.fetched_at), "af-quotaUpdated"));
+  box.append(head);
+  const plan = node("div", undefined, "af-codexPlan");
+  if (data.plan_type) {
+    const item = node("span", undefined, "af-codexPlanItem");
+    item.append(node("span", "方案", "af-codexPlanLabel"), node("span", quotaPlanLabel(data.plan_type), "af-codexPlanValue"));
+    plan.append(item);
+  }
+  if (data.subscription_active_until) {
+    const item = node("span", undefined, "af-codexPlanItem");
+    item.append(node("span", "续期时间", "af-codexPlanLabel"), node("span", shortDate(data.subscription_active_until), "af-codexPlanValue"));
+    plan.append(item);
+  }
+  if (data.credits_unlimited || data.credit_balance !== undefined) {
+    const item = node("span", undefined, "af-codexPlanItem");
+    item.append(node("span", "Credit 余额", "af-codexPlanLabel"),
+      node("span", data.credits_unlimited ? "无限额" : data.credit_balance, "af-codexPlanValue"));
+    plan.append(item);
+  }
+  if (Number.isFinite(data.reset_credits_available)) {
+    const item = node("span", undefined, "af-codexPlanItem");
+    item.append(node("span", "重置券", "af-codexPlanLabel"), node("span", String(data.reset_credits_available), "af-codexPlanValue"));
+    plan.append(item);
+  }
+  if (plan.childNodes.length) box.append(plan);
+  const windows = Array.isArray(data.windows) ? data.windows : [];
+  if (!windows.length) {
+    box.append(node("div", "暂无额度数据", "af-quotaMessage"));
+    return box;
+  }
+  for (const window of windows) {
+    const remaining = typeof window.remaining_percent === "number" ? Math.round(window.remaining_percent) : null;
+    const tone = remaining === null ? "" : remaining >= 70 ? " high" : remaining >= 30 ? " medium" : " low";
+    const row = node("div", undefined, "af-quotaRow");
+    const rowHead = node("div", undefined, "af-quotaRowHead");
+    rowHead.append(node("span", window.label || "额度", "af-quotaModel"),
+      node("span", remaining === null ? "额度未知" : "剩余 " + remaining + "%", "af-quotaPercent" + tone));
+    row.append(rowHead);
+    const bar = node("div", undefined, "af-quotaBar");
+    const fill = node("span", undefined, "af-quotaFill" + tone);
+    fill.style.width = (remaining === null ? 0 : Math.max(0, Math.min(100, remaining))) + "%";
+    bar.append(fill);
+    row.append(bar);
+    const reset = quotaResetText(window);
+    if (reset || window.limit_reached) {
+      const meta = node("div", undefined, "af-quotaMeta");
+      if (window.limit_reached) meta.append(node("span", "额度已用尽", "af-quotaWarn"));
+      if (reset) meta.append(node("span", "重置 " + reset));
+      row.append(meta);
+    }
+    box.append(row);
+  }
+  return box;
+}
+async function refreshQuotas(accounts) {
+  if (!current?.ready) return notice("请先配置服务端管理密钥，再查询额度。", true);
+  const targets = [...new Map((accounts || []).filter(a => a && a.id).map(a => [a.id, a])).values()];
+  if (!targets.length) return notice("当前页没有可查询额度的账号。", true);
+  for (const a of targets) quotaState.set(a.id, {status:"loading"});
+  renderAccounts();
+  let ok = 0, failed = 0;
+  for (const a of targets) {
+    try {
+      const data = await api("quota", {id:a.id});
+      quotaState.set(a.id, {status:"success", data});
+      ok++;
+    } catch (error) {
+      quotaState.set(a.id, {status:"error", error:error.message});
+      failed++;
+    }
+  }
+  renderAccounts();
+  notice("额度查询完成：" + ok + " 个成功" + (failed ? "，" + failed + " 个失败" : ""), failed > 0);
 }
 function accountCard(a, index) {
   const {state} = current;
@@ -251,8 +361,16 @@ function accountCard(a, index) {
     card.append(meta);
   }
 
+  const quotaBox = renderQuotaSection(a);
+  if (quotaBox) card.append(quotaBox);
+
   const footer = node("footer", undefined, "af-actions");
   const main = node("div", undefined, "af-actionsMain");
+  const quotaButton = btn(quotaState.get(a.id)?.status === "loading" ? "查询中…" : "刷新额度", () => refreshQuotas([a]));
+  quotaButton.className = "af-btn af-btnSecondary";
+  quotaButton.title = "仅刷新该认证文件的额度";
+  quotaButton.disabled = !current.ready || quotaState.get(a.id)?.status === "loading";
+  main.append(quotaButton);
   if (current.ready) {
     const fingerprint = btn("指纹测试", () => runSingleTest(a, "fingerprint"));
     fingerprint.className = "af-btn af-btnSecondary"; fingerprint.disabled = current.running || busy;
@@ -369,6 +487,7 @@ async function refresh() {
   const {accounts,state,running,ready,models,storage_error} = data;
   const accountIDs = new Set(accounts.map(a=>a.id));
   for (const id of selectedAccounts) if (!accountIDs.has(id)) selectedAccounts.delete(id);
+  for (const id of quotaState.keys()) if (!accountIDs.has(id)) quotaState.delete(id);
   const c = state.config, r = state.report;
   $("count").textContent = accounts.length;
   $("offCount").textContent = accounts.filter(a=>a.disabled).length;
@@ -528,6 +647,7 @@ $("oauthEmptyClear").onclick = () => {
   renderAccounts();
 };
 action("oauthRefresh", async () => { notice(""); await refresh(); });
+action("refreshQuotas", async () => { await refreshQuotas(currentPageAccounts()); });
 for (const b of document.querySelectorAll("[data-select-page]")) b.onclick = () => {
   for (const a of currentPageAccounts()) selectedAccounts.add(a.id);
   renderAccounts();

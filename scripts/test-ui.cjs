@@ -92,7 +92,7 @@ test("supports OAuth batch selection and actions in the dashboard",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
   const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
   const css=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/style.css"),"utf8");
-  for (const id of ["statusFilter","batchBar","selectedCount","clearSelection","sortBy","displayOptions","pageSize","prevPage","nextPage"]) assert.ok(html.includes('id="'+id+'"'),id);
+  for (const id of ["statusFilter","batchBar","selectedCount","clearSelection","sortBy","displayOptions","pageSize","prevPage","nextPage","refreshQuotas"]) assert.ok(html.includes('id="'+id+'"'),id);
   for (const selector of ['data-select-page','data-select-filtered','data-invert-page','data-density="compact"']) assert.ok(html.includes(selector),selector);
   for (const action of ['data-batch-test="fingerprint"','data-batch-test="siwc"','data-batch-auto="siwc"','data-batch-auto="relogin"']) assert.ok(html.includes(action),action);
   assert.match(app,/filterAccounts\(current\?\.accounts \|\| \[\], \$\("search"\)\.value, \$\("statusFilter"\)\.value\)/);
@@ -116,6 +116,20 @@ test("supports enabling and disabling a single account",()=>{
   assert.match(app,/af-switch/);
   assert.match(app,/switchInput\.disabled = !current\.ready \|\| current\.running \|\| busy/);
   assert.match(app,/toggleWrap\.append\(node\("span", "启用", "af-toggleLabel"\)\)/);
+});
+test("queries and renders per-account quota windows",()=>{
+  const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  const css=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/style.css"),"utf8");
+  const quotaGo=fs.readFileSync(path.join(__dirname,"../internal/plugin/quota.go"),"utf8");
+  assert.match(html,/刷新本页额度/);
+  assert.match(app,/api\("quota", \{id:a\.id\}\)/);
+  assert.match(app,/renderQuotaSection\(a\)/);
+  assert.match(quotaGo,/5 小时限额/);
+  assert.match(quotaGo,/周限额/);
+  assert.match(app,/剩余 "/);
+  assert.match(app,/刷新额度/);
+  assert.ok(css.includes(".af-quotaBar") && css.includes(".af-codexPlan"));
 });
 test("keeps browser password managers from filling the OAuth filter",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");

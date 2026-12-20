@@ -211,6 +211,25 @@ dialog::backdrop{background:rgba(7,20,26,.58);backdrop-filter:blur(5px)}
 .af-switch input:checked+.af-switchTrack .af-switchThumb{transform:translateX(20px)}
 .af-switch input:focus-visible+.af-switchTrack{outline:2px solid var(--brand);outline-offset:2px}
 .af-switch input:disabled+.af-switchTrack{opacity:.5}
+.af-quota{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px dashed var(--edge)}
+.af-quotaHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.af-quotaUpdated{color:var(--muted);font:500 10.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap}
+.af-quotaMessage{color:var(--muted);font-size:12px;line-height:1.45}
+.af-quotaError{color:var(--warn)}
+.af-codexPlan{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.af-codexPlanItem{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
+.af-codexPlanLabel{color:var(--muted);font:600 10px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+.af-codexPlanValue{color:var(--ink);font:650 12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}
+.af-quotaRow{display:flex;flex-direction:column;gap:5px}
+.af-quotaRowHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.af-quotaModel{color:var(--ink-soft);font-size:12px;font-weight:600}
+.af-quotaPercent{color:var(--muted);font:650 12px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace}
+.af-quotaPercent.high{color:var(--brand)}.af-quotaPercent.medium{color:#c08a1e}.af-quotaPercent.low{color:var(--warn)}
+.af-quotaBar{height:6px;overflow:hidden;border-radius:999px;background:color-mix(in srgb,var(--muted) 24%,transparent)}
+.af-quotaFill{display:block;height:100%;border-radius:inherit;background:var(--brand);transition:width .3s ease}
+.af-quotaFill.medium{background:#d29a27}.af-quotaFill.low{background:var(--warn)}
+.af-quotaMeta{display:flex;flex-wrap:wrap;gap:4px 8px;color:var(--muted);font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}
+.af-quotaWarn{color:var(--warn);font-weight:650}
 .af-batchContainer{position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:50%;z-index:1000;width:min(960px,100vw - 24px);pointer-events:none;transform:translateX(-50%)}
 .af-batchBar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:10px 14px;border:1px solid var(--edge);border-radius:16px;background:var(--paper);box-shadow:var(--shadow);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);pointer-events:auto}
 .af-batchLeft,.af-batchRight{display:flex;flex-wrap:wrap;align-items:center;gap:6px}

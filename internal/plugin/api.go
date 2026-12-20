@@ -14,6 +14,7 @@ var routes = []route{
 	{"POST", "/import", "拆分与导入 JSON", func(r managementRequest) managementResponse { return split(r.Body, host) }},
 	{"POST", "/links", "加密保存账号关联与凭据", link},
 	{"POST", "/status", "启用或停用单个账号", setAccountStatus},
+	{"POST", "/quota", "查询账号额度", queryAccountQuota},
 	{"POST", "/automation", "自动绑定 SIWC 或重新登录", startAutomation},
 	{"POST", "/automation/cancel", "停止自动化任务", cancelAutomation},
 	{"PUT", "/schedule", "保存巡检计划", schedule},

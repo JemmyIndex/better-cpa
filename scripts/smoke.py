@@ -83,9 +83,10 @@ with tempfile.TemporaryDirectory() as tmp:
     meta = rpc("plugin.register")["metadata"]
     assert meta["Name"] == "better-cpa" and meta["GitHubRepository"]
     routes = rpc("management.register")
-    assert len(routes["routes"]) == 9
+    assert len(routes["routes"]) == 10
     assert any(r["Path"].endswith("/automation") for r in routes["routes"])
     assert any(r["Path"].endswith("/status") for r in routes["routes"])
+    assert any(r["Path"].endswith("/quota") for r in routes["routes"])
     html = get(routes["resources"][0]["Path"])
     state = get("/v0/management/plugins/better-cpa/state")
     assert b"private-test" not in state

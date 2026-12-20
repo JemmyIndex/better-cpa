@@ -31,6 +31,7 @@ const (
 var allowed = map[string]string{
 	management + "state": "GET", management + "import": "POST", management + "links": "POST",
 	management + "status":     "POST",
+	management + "quota":      "POST",
 	management + "automation": "POST", management + "automation/cancel": "POST",
 	management + "schedule": "PUT", management + "run": "POST", management + "cancel": "POST",
 	oauth + "auth-url": "POST", oauth + "siwc/bind": "POST", oauth + "status": "GET", oauth + "callback": "POST",
