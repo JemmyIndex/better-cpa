@@ -23,7 +23,7 @@ test("parses credentials in memory without displaying them",()=>{
   assert.match(app,/const credentialStatus = r\.error \? "—"/);
   assert.doesNotMatch(app,/textContent\s*=\s*r\.(password|twofa)/);
   assert.match(app,/api\("automation",\{id:a\.id,action\}\)/);
-  assert.match(app,/api\("automation\/cancel",\{id:a\.id\}\)/);
+  assert.match(app,/api\("automation\/cancel",\s*\{id:a\.id\}\)/);
 });
 test("shows bind only for unbound SIWC accounts and relogin only when required",()=>{
   assert.deepEqual(accountActions({known:true,bound:false,requires_sign_in:false}),{bind:true,relogin:false});
@@ -33,8 +33,8 @@ test("shows bind only for unbound SIWC accounts and relogin only when required",
   assert.deepEqual(accountActions(null),{bind:false,relogin:false});
   const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
   assert.match(app,/const actions = accountActions\(a\)/);
-  assert.match(app,/if \(actions\.bind\) buttons\.append\(btn\("手动绑定 SIWC"/);
-  assert.match(app,/if \(actions\.relogin\) buttons\.append\(btn\("手动重新登录"/);
+  assert.match(app,/btn\("手动绑定 SIWC", \(\) => authorize\(a, true\)\)/);
+  assert.match(app,/btn\("手动重新登录", \(\) => authorize\(a, false\)\)/);
   assert.doesNotMatch(app,/重绑 SIWC/);
 });
 test("normalizes 2fa.fun compatible Base32 input",()=>{
@@ -84,17 +84,23 @@ test("filters OAuth accounts by state and free text",()=>{
   assert.deepEqual(filterAccounts(accounts,"","inactive").map(a=>a.id),["b.json"]);
   assert.deepEqual(filterAccounts(accounts,"beta","").map(a=>a.id),["b.json"]);
   assert.deepEqual(filterAccounts(accounts,"gamma","inactive"),[]);
+  const withProblems=[...accounts,{id:"p.json",email:"problem@example.org",known:false}];
+  assert.deepEqual(filterAccounts(withProblems,"","problem").map(a=>a.id),["p.json"]);
+  assert.deepEqual(filterAccounts(withProblems,"alpha*","all").map(a=>a.id),["a.json"]);
 });
 test("supports OAuth batch selection and actions in the dashboard",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
   const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
-  for (const id of ["statusFilter","selectAll","batchBar","selectedCount","clearSelection"]) assert.ok(html.includes('id="'+id+'"'),id);
+  const css=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/style.css"),"utf8");
+  for (const id of ["statusFilter","batchBar","selectedCount","clearSelection","sortBy","displayOptions","pageSize","prevPage","nextPage"]) assert.ok(html.includes('id="'+id+'"'),id);
+  for (const selector of ['data-select-page','data-select-filtered','data-invert-page','data-density="compact"']) assert.ok(html.includes(selector),selector);
   for (const action of ['data-batch-test="fingerprint"','data-batch-test="siwc"','data-batch-auto="siwc"','data-batch-auto="relogin"']) assert.ok(html.includes(action),action);
-  assert.match(app,/filterAccounts\(accounts, q, status\)/);
+  assert.match(app,/filterAccounts\(current\?\.accounts \|\| \[\], \$\("search"\)\.value, \$\("statusFilter"\)\.value\)/);
   assert.match(app,/api\("run", \{ids, mode\}\)/);
   assert.match(app,/api\("automation", \{ids, action\}\)/);
   assert.match(app,/data-batch-test/);
   assert.match(app,/data-batch-auto/);
+  for (const cls of ['af-page','af-header','af-toolbar','af-grid','af-card','af-switch','af-batchBar']) assert.ok(html.includes(cls)||app.includes(cls)||css.includes(cls),cls);
 });
 test("shows automatic OAuth credential saving during import",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
@@ -103,6 +109,13 @@ test("shows automatic OAuth credential saving during import",()=>{
   assert.match(app,/credentials_saved/);
   assert.match(app,/credential_save_failed/);
   assert.match(app,/已自动加密保存/);
+});
+test("supports enabling and disabling a single account",()=>{
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  assert.match(app,/api\("status", \{id:a\.id, disabled:!switchInput\.checked\}\)/);
+  assert.match(app,/af-switch/);
+  assert.match(app,/switchInput\.disabled = !current\.ready \|\| current\.running \|\| busy/);
+  assert.match(app,/toggleWrap\.append\(node\("span", "启用", "af-toggleLabel"\)\)/);
 });
 test("keeps browser password managers from filling the OAuth filter",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");

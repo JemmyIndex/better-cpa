@@ -44,7 +44,7 @@ func TestPanelLifecycle(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v8/management/plugins", management + "state", management + "schedule", management + "automation", management + "automation/cancel":
+		case "/v8/management/plugins", management + "state", management + "status", management + "schedule", management + "automation", management + "automation/cancel":
 			w.Write([]byte("{}"))
 		case oauth + "status":
 			if r.URL.RawQuery != "state=x%26y" {
@@ -91,6 +91,7 @@ func TestPanelLifecycle(t *testing.T) {
 	state := api("GET", management+"state")
 	state.AddCookie(c)
 	check(t, g, state, 200)
+	check(t, g, api("POST", management+"status"), 200)
 	check(t, g, api("PUT", management+"schedule"), 200)
 	check(t, g, api("POST", management+"automation"), 200)
 	check(t, g, api("POST", management+"automation/cancel"), 200)

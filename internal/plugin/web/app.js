@@ -37,6 +37,7 @@ if (panelSession) {
   $("refresh").textContent = "连接 / 刷新";
 }
 let current, rows = [], polling, flow, dirty = false, sequence = 0;
+let accountPage = 1, accountPageSize = 9, accountDensity = "even";
 const selectedAccounts = new Set();
 function notice(message, warn = false) {
   $("message").textContent = message;
@@ -96,84 +97,250 @@ function btn(text, fn) {
   return b;
 }
 function date(s) {return s ? new Date(s).toLocaleString("zh-CN",{hour12:false}) : "—";}
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace(/\.0$/, "") + " KB";
+  return (bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, "") + " MB";
+}
+function shortDate(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("zh-CN", {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false});
+}
 function updateBatchControls() {
   if (!current) return;
   const count = selectedAccounts.size, running = !!current.running, ready = !!current.ready;
-  $("selectedCount").textContent = count ? "已选择 "+count+" 个账号" : "未选择账号";
+  $("selectedCount").textContent = "已选 " + count + " 项";
   $("clearSelection").disabled = !count;
-  $("batchBar").classList.toggle("selected", count > 0);
+  $("batchBar").hidden = count === 0;
+  document.body.classList.toggle("af-batch-open", count > 0);
   document.querySelectorAll("[data-batch-test]").forEach(b=>{ b.disabled = !count || running; });
   document.querySelectorAll("[data-batch-auto]").forEach(b=>{ b.disabled = !count || !ready; });
+  document.querySelectorAll("[data-batch-status]").forEach(b=>{ b.disabled = !count || !ready || running; });
+}
+function visibleAccountList() {
+  const list = filterAccounts(current?.accounts || [], $("search").value, $("statusFilter").value);
+  const sort = $("sortBy")?.value || "default";
+  if (sort === "az") {
+    list.sort((a,b) => String(a.email || a.name || a.id).localeCompare(String(b.email || b.name || b.id), "zh-CN"));
+  } else if (sort === "priority") {
+    list.sort((a,b) => (Number(b.priority) || 0) - (Number(a.priority) || 0) ||
+      String(a.email || a.name || a.id).localeCompare(String(b.email || b.name || b.id), "zh-CN"));
+  }
+  return list;
+}
+function currentPageAccounts() {
+  const list = visibleAccountList();
+  const start = (accountPage - 1) * accountPageSize;
+  return list.slice(start, start + accountPageSize);
+}
+function accountCard(a, index) {
+  const {state} = current;
+  const linked = !!a.email && state.links[a.id] === a.email.trim().toLowerCase();
+  const automation = state.automation?.[a.id];
+  const actions = accountActions(a);
+  const history = (state.history?.[a.id] || []).slice();
+  const last = history.at(-1);
+  const selected = selectedAccounts.has(a.id);
+  const busy = automation?.state === "running";
+  const card = node("article", undefined, [
+    "af-card", a.disabled ? "af-cardDisabled" : "", selected ? "af-cardSelected" : "",
+    accountDensity === "compact" ? "af-cardCompact" : ""
+  ].filter(Boolean).join(" "));
+  card.style.setProperty("--card-delay", Math.min(index, 12) * 18 + "ms");
+
+  const head = node("header", undefined, "af-head");
+  const selection = node("label", undefined, "af-selection");
+  const checkbox = node("input");
+  checkbox.type = "checkbox"; checkbox.checked = selected;
+  checkbox.setAttribute("aria-label", "选择认证文件 " + (a.name || a.email || a.id));
+  const box = node("span", selected ? "✓" : "", "af-box" + (selected ? " af-boxChecked" : ""));
+  checkbox.onchange = () => {
+    if (checkbox.checked) selectedAccounts.add(a.id); else selectedAccounts.delete(a.id);
+    box.textContent = checkbox.checked ? "✓" : "";
+    box.classList.toggle("af-boxChecked", checkbox.checked);
+    card.classList.toggle("af-cardSelected", checkbox.checked);
+    updateBatchControls();
+  };
+  selection.append(checkbox, box);
+  const identity = node("h3", undefined, "af-identity");
+  identity.append(node("span", a.provider || "Codex", "af-providerBadge"),
+    node("span", a.email || a.name || "未提供邮箱", "af-account" + (!a.email ? " af-accountMono" : "")));
+  head.append(selection, identity);
+  card.append(head);
+  if (a.name) card.append(node("p", a.name, "af-fileName"));
+  if (a.note) card.append(node("p", a.note, "af-note"));
+
+  const warnings = [];
+  if (!a.known) warnings.push("无法读取账号配置，请刷新或检查认证文件");
+  if (a.use_siwc && !a.bound) warnings.push("SIWC 绑定不完整，自动绑定或手动授权后可恢复");
+  if (warnings.length) {
+    const warning = node("div", undefined, "af-warning");
+    warning.append(node("span", warnings.join(" · ")));
+    card.append(warning);
+  }
+  if (a.requires_sign_in) {
+    const row = node("div", undefined, "af-signIn");
+    const status = node("span", undefined, "af-signInStatus");
+    status.append(node("span", undefined, "af-signInDot"), node("span", "需要重新登录"));
+    row.append(status);
+    if (a.credential_saved && current.ready) {
+      const relogin = btn("自动重新登录", () => runAutomation(a, "relogin"));
+      relogin.className = "af-signInAction"; relogin.disabled = busy || current.running;
+      row.append(relogin);
+    } else {
+      const manual = btn("手动重新登录", () => authorize(a, false));
+      manual.className = "af-signInAction";
+      row.append(manual);
+    }
+    card.append(row);
+  }
+
+  const health = node("div", undefined, "af-health");
+  const healthHead = node("div", undefined, "af-healthHead");
+  healthHead.append(node("span", "巡检记录", "af-healthLabel"));
+  const normal = history.filter(h => h.verdict === "normal").length;
+  const risk = history.filter(h => h.verdict === "risk").length;
+  const counts = node("span", undefined, "af-healthCounts");
+  counts.append(node("span", "正常 " + normal, "af-countOk" + (normal ? " af-countLive" : "")),
+    node("span", "风险 " + risk, "af-countFail" + (risk ? " af-countLive" : "")));
+  healthHead.append(counts);
+  const statusBar = node("div", undefined, "af-statusBar");
+  const blocks = node("div", undefined, "af-statusBlocks");
+  const recent = history.slice(-7);
+  while (recent.length < 7) recent.unshift(null);
+  for (const h of recent) {
+    const wrapper = node("span", undefined, "af-statusBlockWrapper");
+    const block = node("span", undefined, "af-statusBlock" + (h ? " " + h.verdict : ""));
+    if (h) wrapper.title = [date(h.at), h.method, h.model, h.detail, h.action].filter(Boolean).join(" · ");
+    wrapper.append(block); blocks.append(wrapper);
+  }
+  const rate = history.length ? Math.round(normal / history.length * 100) : null;
+  statusBar.append(blocks, node("span", rate === null ? "—" : rate + "%", "af-statusRate" + (rate === null ? "" : rate >= 90 ? " high" : rate >= 50 ? " medium" : " low")));
+  health.append(healthHead, statusBar);
+  health.append(node("p", last ? [last.detail, last.action, date(last.at)].filter(Boolean).join(" · ") : "尚未检查", "af-lastResult"));
+  card.append(health);
+
+  const badges = node("div", undefined, "af-pluginBadges");
+  const modeText = !a.known ? "配置未知" : a.use_siwc ? (a.bound ? "SIWC 已绑定" : "SIWC 未绑定") : "模型指纹";
+  if (!a.use_siwc || !a.known) badges.append(node("span", modeText, "af-miniBadge " + (a.known && !(a.use_siwc && !a.bound) ? "good" : "warn")));
+  badges.append(node("span", a.credential_saved ? "凭据已保存" : "凭据未保存", "af-miniBadge " + (a.credential_saved ? "good" : "")));
+  if (linked) badges.append(node("span", "已关联邮箱", "af-miniBadge good"));
+  if (automation) {
+    const label = automation.state === "running" ? "自动化进行中" : automation.state === "success" ? "自动化成功" : automation.state === "canceled" ? "自动化已停止" : "自动化失败";
+    badges.append(node("span", label + (automation.step || automation.message ? " · " + (automation.step || automation.message) : ""), "af-miniBadge " + (automation.state === "success" ? "good" : automation.state === "failed" ? "warn" : "")));
+  }
+  if (a.credential_saved && !current.ready) badges.append(node("span", "已保存凭据 · 配置管理密钥后可自动化", "af-miniBadge"));
+  card.append(badges);
+
+  if (a.use_siwc) {
+    const siwc = node("div", undefined, "af-siwcRow");
+    siwc.append(node("span", a.bound ? "SIWC 有效" : "SIWC 未绑定", "af-miniBadge " + (a.bound ? "good" : "warn")));
+    card.append(siwc);
+  }
+
+  const meta = node("div", undefined, "af-metaRow");
+  const bits = [];
+  const size = formatBytes(a.size); if (size) bits.push(node("span", size));
+  const modified = shortDate(a.modtime); if (modified) bits.push(node("span", modified));
+  if (Number.isFinite(a.priority)) bits.push(node("span", "优先级 " + a.priority, "af-metaChip"));
+  if (bits.length) {
+    bits.forEach((bit, i) => { if (i) meta.append(node("span", "·", "af-metaDivider")); meta.append(bit); });
+    card.append(meta);
+  }
+
+  const footer = node("footer", undefined, "af-actions");
+  const main = node("div", undefined, "af-actionsMain");
+  if (current.ready) {
+    const fingerprint = btn("指纹测试", () => runSingleTest(a, "fingerprint"));
+    fingerprint.className = "af-btn af-btnSecondary"; fingerprint.disabled = current.running || busy;
+    main.append(fingerprint);
+    const siwcTest = btn("SIWC 测试", () => runSingleTest(a, "siwc"));
+    siwcTest.className = "af-btn af-btnSecondary"; siwcTest.disabled = current.running || busy;
+    main.append(siwcTest);
+    if (a.credential_saved && actions.bind) {
+      const autoSIWC = btn("自动绑定 SIWC", () => runAutomation(a, "siwc"));
+      autoSIWC.className = "af-btn af-btnSecondary"; autoSIWC.disabled = busy;
+      main.append(autoSIWC);
+    }
+  }
+  if (actions.bind) {
+    const manual = btn("手动绑定 SIWC", () => authorize(a, true));
+    manual.className = "af-btn af-btnGhost"; main.append(manual);
+  }
+  if (actions.relogin && !a.requires_sign_in) {
+    const manual = btn("手动重新登录", () => authorize(a, false));
+    manual.className = "af-btn af-btnGhost"; main.append(manual);
+  }
+  if (linked) {
+    const unlink = btn("解除关联", async () => { await api("links", {remove:a.id}); await refresh(); });
+    unlink.className = "af-btn af-btnGhost"; main.append(unlink);
+  }
+  if (busy) {
+    const stop = btn("停止", async () => { await api("automation/cancel", {id:a.id}); await refresh(); });
+    stop.className = "af-btn af-btnSecondary"; main.append(stop);
+  }
+  footer.append(main);
+
+  const toggleWrap = node("div", undefined, "af-toggleWrap");
+  toggleWrap.append(node("span", "启用", "af-toggleLabel"));
+  const toggle = node("label", undefined, "af-switch");
+  const switchInput = node("input");
+  switchInput.type = "checkbox"; switchInput.checked = !a.disabled;
+  switchInput.disabled = !current.ready || current.running || busy;
+  switchInput.setAttribute("aria-label", "启用认证文件 " + (a.name || a.email || a.id));
+  switchInput.onchange = async () => {
+    switchInput.disabled = true;
+    try {
+      const r = await api("status", {id:a.id, disabled:!switchInput.checked});
+      notice(r.changed ? (r.disabled ? "账号已停用：" : "账号已启用：") + (a.email || a.name) : "账号状态未变化");
+      await refresh();
+    } catch (error) {
+      switchInput.checked = !switchInput.checked;
+      switchInput.disabled = false;
+      notice(error.message, true);
+    }
+  };
+  const track = node("span", undefined, "af-switchTrack");
+  track.append(node("span", undefined, "af-switchThumb"));
+  toggle.append(switchInput, track);
+  toggleWrap.append(toggle);
+  footer.append(toggleWrap);
+  card.append(footer);
+  return card;
 }
 function renderAccounts() {
   if (!current) return;
-  const {accounts,state} = current;
-  const tbody = $("accounts"), q = $("search").value.trim().toLowerCase();
-  const status = $("statusFilter").value;
-  const visible = filterAccounts(accounts, q, status);
-  tbody.replaceChildren();
-  for (const a of visible) {
-    const tr = tbody.insertRow(), choose = tr.insertCell();
-    choose.className = "select-col";
-    const checkbox = node("input");
-    checkbox.type = "checkbox"; checkbox.checked = selectedAccounts.has(a.id);
-    checkbox.setAttribute("aria-label", "选择 " + (a.email || a.name));
-    checkbox.onchange = () => {
-      if (checkbox.checked) selectedAccounts.add(a.id); else selectedAccounts.delete(a.id);
-      updateBatchControls();
-    };
-    choose.append(checkbox);
-    const id = tr.insertCell();
-    const linked = !!a.email && state.links[a.id] === a.email.trim().toLowerCase();
-    id.append(node("b",a.email || "未提供邮箱"), node("small",a.name + (linked ? " · 已关联" : "")));
-    tr.insertCell().append(node("span",a.disabled ? "已停用" : "已启用","badge "+(a.disabled?"":"normal")));
-    tr.insertCell().textContent = !a.known ? "配置未知" : a.use_siwc ? (a.bound?"SIWC":"SIWC 未绑定") : "模型指纹";
-    const cell = tr.insertCell(), history = state.history[a.id];
-    if (!history?.length) cell.textContent = "尚未检查";
-    else {
-      const r = history.at(-1), d = node("details"), summary = node("summary");
-      summary.append(node("span",r.detail,"badge "+r.verdict));
-      d.append(summary);
-      for (const h of history.slice().reverse()) d.append(node("small",[date(h.at),h.method,h.model,h.detail,h.action].join(" · ")));
-      cell.append(d,node("small",r.action+" · "+date(r.at)));
-    }
-    const buttons = tr.insertCell();
-    buttons.className = "actions";
-    const automation = state.automation?.[a.id];
-    const actions = accountActions(a);
-    if (a.credential_saved && current.ready) {
-      const busy = automation?.state === "running";
-      if (actions.bind) {
-        const autoSIWC = btn("自动绑定 SIWC",()=>runAutomation(a,"siwc"));
-        autoSIWC.disabled = busy;
-        buttons.append(autoSIWC);
-      }
-      if (actions.relogin) {
-        const autoLogin = btn("自动重新登录",()=>runAutomation(a,"relogin"));
-        autoLogin.disabled = busy;
-        buttons.append(autoLogin);
-      }
-    }
-    if (actions.bind) buttons.append(btn("手动绑定 SIWC",()=>authorize(a,true)));
-    if (actions.relogin) buttons.append(btn("手动重新登录",()=>authorize(a,false)));
-    if (linked) buttons.append(btn("解除关联",async()=>{await api("links",{remove:a.id});await refresh();}));
-    if (automation) {
-      const label = automation.state==="running" ? "自动化进行中" : automation.state==="success" ? "自动化成功" : automation.state==="canceled" ? "自动化已停止" : "自动化失败";
-      const cls = automation.state==="success" ? "badge normal" : automation.state==="failed" ? "badge risk" : "badge";
-      buttons.append(node("small", label + (automation.step || automation.message ? " · " + (automation.step || automation.message) : ""), cls));
-      if (automation.state==="running") buttons.append(btn("停止",async()=>{await api("automation/cancel",{id:a.id});await refresh();}));
-    } else if (a.credential_saved && !current.ready) {
-      buttons.append(node("small","已保存凭据 · 配置管理密钥后可自动化","badge"));
-    }
+  const accounts = current.accounts || [];
+  $("oauthTotal").textContent = accounts.length + " 个凭证";
+  $("oauthActive").textContent = accounts.filter(a => !a.disabled).length + " 个启用";
+  $("oauthProblem").textContent = accounts.filter(accountNeedsAttention).length + " 个异常";
+
+  const filtered = visibleAccountList();
+  const totalPages = Math.max(1, Math.ceil(filtered.length / accountPageSize));
+  accountPage = Math.min(Math.max(1, accountPage), totalPages);
+  const pageItems = currentPageAccounts();
+  const grid = $("accounts");
+  grid.replaceChildren();
+  grid.classList.toggle("af-gridCompact", accountDensity === "compact");
+  pageItems.forEach((a, i) => grid.append(accountCard(a, i)));
+
+  const empty = $("oauthEmpty");
+  if (!filtered.length) {
+    grid.hidden = true; empty.hidden = false;
+    const hasAccounts = accounts.length > 0;
+    $("oauthEmptyTitle").textContent = hasAccounts ? "没有匹配的凭证" : "还没有凭证";
+    $("oauthEmptyDesc").textContent = hasAccounts ? "换个关键词，或清除筛选条件。" : "上传认证文件，或通过 OAuth 连接一个提供商开始使用。";
+    $("oauthEmptyImport").hidden = hasAccounts;
+    $("oauthEmptyClear").hidden = !hasAccounts;
+  } else {
+    grid.hidden = false; empty.hidden = true;
   }
-  if (!tbody.rows.length) {
-    const c = tbody.insertRow().insertCell(); c.colSpan=6; c.className="empty";
-    c.textContent = status ? "当前状态下没有符合条件的账号" : q ? "没有符合条件的账号" : "暂无 Codex OAuth 文件，可先导入凭证。";
-  }
-  const selectAll = $("selectAll");
-  const allVisible = visible.length > 0 && visible.every(a=>selectedAccounts.has(a.id));
-  const someVisible = visible.some(a=>selectedAccounts.has(a.id));
-  selectAll.disabled = !visible.length; selectAll.checked = allVisible; selectAll.indeterminate = someVisible && !allVisible;
+  $("pageInfo").textContent = "第 " + accountPage + " / " + totalPages + " 页 · 共 " + filtered.length + " 个文件";
+  $("prevPage").disabled = accountPage <= 1;
+  $("nextPage").disabled = accountPage >= totalPages;
   updateBatchControls();
 }
 function renderMatches() {
@@ -234,15 +401,27 @@ async function refresh() {
   const autoRunning = Object.values(state.automation || {}).some(x => x.state === "running");
   if (running || autoRunning) polling=setTimeout(()=>refresh().catch(e=>notice(e.message,true)),2500);
 }
-async function runBatchTest(mode) {
-  const ids = [...selectedAccounts];
+async function startTest(ids, mode) {
   if (!ids.length) return;
   const label = mode==="siwc" ? "SIWC 测试" : "指纹测试";
   const cost = mode==="siwc" ? "每个账号消耗 1 次模型请求。" : "每个账号最多消耗 3 次模型请求。";
   if (!confirm("将对 "+ids.length+" 个账号执行"+label+"，"+cost+"继续？")) return;
   const response = await api("run", {ids, mode});
-  selectedAccounts.clear(); renderAccounts();
   notice("已开始"+label+"："+response.count+" 个账号");
+  return response;
+}
+async function runSingleTest(a, mode) {
+  const label = mode==="siwc" ? "SIWC 测试" : "指纹测试";
+  if (!confirm("将对 " + (a.email || a.name) + " 执行" + label + "，继续？")) return;
+  await api("run", {ids:[a.id], mode});
+  notice("已开始" + label + "：" + (a.email || a.name));
+  await refresh();
+}
+async function runBatchTest(mode) {
+  const ids = [...selectedAccounts];
+  const response = await startTest(ids, mode);
+  if (!response) return;
+  selectedAccounts.clear(); renderAccounts();
   await refresh();
 }
 async function runBatchAutomation(action) {
@@ -255,6 +434,20 @@ async function runBatchAutomation(action) {
   selectedAccounts.clear(); renderAccounts();
   const skipped = response.skipped || 0;
   notice("已启动 "+response.started+" 个"+label+"任务"+(skipped?"，跳过 "+skipped+" 个":""), response.started===0 || skipped>0);
+  await refresh();
+}
+async function runBatchStatus(disabled) {
+  const ids = [...selectedAccounts];
+  if (!ids.length) return;
+  if (!current?.ready) return notice("请先配置服务端管理密钥，再修改账号状态。", true);
+  const label = disabled ? "停用" : "启用";
+  if (!confirm("将" + label + "已选的 " + ids.length + " 个账号？")) return;
+  let ok = 0, failed = 0;
+  for (const id of ids) {
+    try { await api("status", {id, disabled}); ok++; } catch { failed++; }
+  }
+  selectedAccounts.clear(); renderAccounts();
+  notice(label + "完成：" + ok + " 个" + (failed ? "，失败 " + failed + " 个" : ""), failed > 0);
   await refresh();
 }
 
@@ -273,12 +466,79 @@ searchInput.addEventListener("touchstart", unlockSearch, {passive:true});
 searchInput.addEventListener("focus", unlockSearch);
 searchInput.addEventListener("keydown", unlockSearch);
 searchInput.value = "";
-searchInput.oninput = renderAccounts;
-$("statusFilter").onchange = renderAccounts;
-$("selectAll").onchange = () => {
-  const visible = filterAccounts(current?.accounts || [], searchInput.value, $("statusFilter").value);
-  for (const a of visible) {
-    if ($("selectAll").checked) selectedAccounts.add(a.id); else selectedAccounts.delete(a.id);
+searchInput.oninput = () => { accountPage = 1; renderAccounts(); };
+document.querySelectorAll("[data-status-filter]").forEach(button => button.onclick = () => {
+  const value = button.dataset.statusFilter;
+  $("statusFilter").value = value;
+  document.querySelectorAll("[data-status-filter]").forEach(item => {
+    const active = item === button;
+    item.classList.toggle("af-segmentActive", active);
+    item.setAttribute("aria-pressed", String(active));
+  });
+  accountPage = 1;
+  renderAccounts();
+});
+$("sortBy").onchange = () => { accountPage = 1; renderAccounts(); };
+$("prevPage").onclick = () => { if (accountPage > 1) { accountPage--; renderAccounts(); } };
+$("nextPage").onclick = () => {
+  const totalPages = Math.max(1, Math.ceil(visibleAccountList().length / accountPageSize));
+  if (accountPage < totalPages) { accountPage++; renderAccounts(); }
+};
+$("pageSize").onchange = () => {
+  accountPageSize = Math.min(30, Math.max(3, Number($("pageSize").value) || 9));
+  $("pageSize").value = accountPageSize;
+  accountPage = 1;
+  renderAccounts();
+};
+document.querySelectorAll("[data-density]").forEach(button => button.onclick = () => {
+  accountDensity = button.dataset.density === "compact" ? "compact" : "even";
+  document.querySelectorAll("[data-density]").forEach(item => {
+    const active = item === button;
+    item.classList.toggle("af-densityActive", active);
+    item.setAttribute("aria-pressed", String(active));
+  });
+  renderAccounts();
+});
+const displayMenu = $("displayMenu"), displayPopover = $("displayPopover"), displayOptions = $("displayOptions");
+function closeDisplayPopover() {
+  displayPopover.hidden = true;
+  displayOptions.classList.remove("af-displayButtonActive");
+  displayOptions.setAttribute("aria-expanded", "false");
+}
+displayOptions.onclick = event => {
+  event.stopPropagation();
+  const opening = displayPopover.hidden;
+  displayPopover.hidden = !opening;
+  displayOptions.classList.toggle("af-displayButtonActive", opening);
+  displayOptions.setAttribute("aria-expanded", String(opening));
+};
+document.addEventListener("click", event => { if (!displayMenu.contains(event.target)) closeDisplayPopover(); });
+document.addEventListener("keydown", event => { if (event.key === "Escape") closeDisplayPopover(); });
+$("oauthImport").onclick = () => document.querySelector('[data-tab="importer"]').click();
+$("oauthEmptyImport").onclick = () => document.querySelector('[data-tab="importer"]').click();
+$("oauthEmptyClear").onclick = () => {
+  searchInput.value = "";
+  $("statusFilter").value = "all";
+  document.querySelectorAll("[data-status-filter]").forEach(item => {
+    const active = item.dataset.statusFilter === "all";
+    item.classList.toggle("af-segmentActive", active);
+    item.setAttribute("aria-pressed", String(active));
+  });
+  accountPage = 1;
+  renderAccounts();
+};
+action("oauthRefresh", async () => { notice(""); await refresh(); });
+for (const b of document.querySelectorAll("[data-select-page]")) b.onclick = () => {
+  for (const a of currentPageAccounts()) selectedAccounts.add(a.id);
+  renderAccounts();
+};
+for (const b of document.querySelectorAll("[data-select-filtered]")) b.onclick = () => {
+  for (const a of visibleAccountList()) selectedAccounts.add(a.id);
+  renderAccounts();
+};
+for (const b of document.querySelectorAll("[data-invert-page]")) b.onclick = () => {
+  for (const a of currentPageAccounts()) {
+    if (selectedAccounts.has(a.id)) selectedAccounts.delete(a.id); else selectedAccounts.add(a.id);
   }
   renderAccounts();
 };
@@ -295,9 +555,15 @@ document.querySelectorAll("[data-batch-auto]").forEach(b => b.onclick = async ()
   catch(error) { notice(error.message, true); }
   finally { updateBatchControls(); }
 });
+document.querySelectorAll("[data-batch-status]").forEach(b => b.onclick = async () => {
+  b.disabled = true;
+  try { await runBatchStatus(b.dataset.batchStatus === "true"); }
+  catch(error) { notice(error.message, true); }
+  finally { updateBatchControls(); }
+});
 window.addEventListener("pageshow", event => {
   if (!event.persisted) return;
-  searchInput.value = ""; searchInput.readOnly = true; renderAccounts();
+  searchInput.value = ""; searchInput.readOnly = true; accountPage = 1; renderAccounts();
 });
 if (!panelSession) $("key").onkeydown=e=>{if(e.key==="Enter")$("refresh").click();};
 action("refresh",async()=>{notice("");await refresh();});

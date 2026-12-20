@@ -17,16 +17,20 @@ import (
 
 // Only this projection is exposed to the browser.
 type credential struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Provider        string `json:"provider"`
-	Email           string `json:"email"`
-	Disabled        bool   `json:"disabled"`
-	UseSIWC         bool   `json:"use_siwc"`
-	Bound           bool   `json:"bound"`
-	RequiresSignIn  bool   `json:"requires_sign_in"`
-	Known           bool   `json:"known"`
-	CredentialSaved bool   `json:"credential_saved"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Provider        string    `json:"provider"`
+	Email           string    `json:"email"`
+	Disabled        bool      `json:"disabled"`
+	UseSIWC         bool      `json:"use_siwc"`
+	Bound           bool      `json:"bound"`
+	RequiresSignIn  bool      `json:"requires_sign_in"`
+	Known           bool      `json:"known"`
+	CredentialSaved bool      `json:"credential_saved"`
+	Size            int64     `json:"size,omitempty"`
+	ModTime         time.Time `json:"modtime,omitzero"`
+	Priority        int       `json:"priority,omitempty"`
+	Note            string    `json:"note,omitempty"`
 	index           string
 	cooldown        bool
 	accountID       string
@@ -235,33 +239,44 @@ func verifyHost(ctx context.Context) error {
 	return errors.New("本机 CPA 未注册 better-cpa，请检查端口")
 }
 
-// A human may edit or replace the file while a model is answering.
-func change(ctx context.Context, a credential) string {
+// patchCredentialStatus verifies that the target still matches the snapshot
+// before changing CPA's status. A human may edit or replace the file while a
+// model is answering, so the re-read is intentionally strict.
+func patchCredentialStatus(ctx context.Context, a credential, disabled bool) error {
 	auths, err := list()
-	if err == nil {
-		for _, b := range auths {
-			if b.ID != a.ID || b.index != a.index {
-				continue
-			}
-			b.read()
-			if !b.Known || b.Disabled != a.Disabled || b.accountID != a.accountID || b.Email != a.Email || b.UseSIWC != a.UseSIWC || b.Bound != a.Bound || b.grant != a.grant {
-				return "凭证已变化，未修改"
-			}
-			var result struct {
-				Disabled *bool `json:"disabled"`
-			}
-			data := map[string]any{"name": a.ID, "auth_index": a.index, "disabled": !a.Disabled}
-			if err := management(ctx, "PATCH", "auth-files/status", data, &result); err != nil {
-				return err.Error()
-			}
-			if result.Disabled == nil || *result.Disabled == a.Disabled {
-				return "状态更新未确认"
-			}
-			if a.Disabled {
-				return "已启用"
-			}
-			return "已停用"
-		}
+	if err != nil {
+		return errors.New("未能复核凭证，未修改")
 	}
-	return "未能复核凭证，未修改"
+	for _, b := range auths {
+		if b.ID != a.ID || b.index != a.index {
+			continue
+		}
+		b.read()
+		if !b.Known || b.Disabled != a.Disabled || b.accountID != a.accountID || b.Email != a.Email || b.UseSIWC != a.UseSIWC || b.Bound != a.Bound || b.grant != a.grant {
+			return errors.New("凭证已变化，未修改")
+		}
+		var result struct {
+			Disabled *bool `json:"disabled"`
+		}
+		data := map[string]any{"name": a.ID, "auth_index": a.index, "disabled": disabled}
+		if err := management(ctx, "PATCH", "auth-files/status", data, &result); err != nil {
+			return err
+		}
+		if result.Disabled == nil || *result.Disabled != disabled {
+			return errors.New("状态更新未确认")
+		}
+		return nil
+	}
+	return errors.New("未能复核凭证，未修改")
+}
+
+// change is used by scheduled/manual inspections to flip the verified current state.
+func change(ctx context.Context, a credential) string {
+	if err := patchCredentialStatus(ctx, a, !a.Disabled); err != nil {
+		return err.Error()
+	}
+	if a.Disabled {
+		return "已启用"
+	}
+	return "已停用"
 }

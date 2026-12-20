@@ -132,12 +132,31 @@ function matchedFiles(rows, accounts) {
   });
 }
 
-function filterAccounts(accounts, query = "", status = "") {
+function accountNeedsAttention(account) {
+  return !!account && (
+    account.requires_sign_in === true ||
+    account.known === false ||
+    (account.use_siwc === true && account.bound === false)
+  );
+}
+
+function wildcardMatch(haystack, query) {
+  const pattern = String(query || "").trim().toLowerCase();
+  if (!pattern) return true;
+  if (!pattern.includes("*")) return haystack.includes(pattern);
+  const source = pattern.split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return new RegExp(source, "i").test(haystack);
+}
+
+function filterAccounts(accounts, query = "", status = "all") {
   const needle = String(query || "").trim().toLowerCase();
   return (accounts || []).filter(account => {
     if (status === "active" && account.disabled) return false;
     if (status === "inactive" && !account.disabled) return false;
-    return ((account.email || "") + " " + (account.name || "")).toLowerCase().includes(needle);
+    if (status === "problem" && !accountNeedsAttention(account)) return false;
+    const haystack = [account.email, account.name, account.id, account.note, account.provider]
+      .filter(Boolean).join(" ").toLowerCase();
+    return wildcardMatch(haystack, needle);
   });
 }
 
@@ -150,4 +169,4 @@ function accountActions(a) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = {parseRows, matchedFiles, normalizeTwoFA, accountActions, filterAccounts};
+if (typeof module !== "undefined") module.exports = {parseRows, matchedFiles, normalizeTwoFA, accountActions, filterAccounts, accountNeedsAttention};
