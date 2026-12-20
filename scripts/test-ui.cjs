@@ -2,7 +2,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {parseRows,matchedFiles,normalizeTwoFA,accountActions,filterAccounts} = require("../internal/plugin/web/parse.js");
+const {parseRows,matchedFiles,normalizeTwoFA,accountActions,filterAccounts,summarizeTestReport,verdictLabel} = require("../internal/plugin/web/parse.js");
 const seed = "A".repeat(32);
 test("parses credentials in memory without displaying them",()=>{
   const input = "[ONE@example.org----fake](mailto:ONE@example.org----fake)\\*pass!----"+seed+
@@ -138,6 +138,39 @@ test("does not keep completed automation failures on cards",()=>{
   assert.doesNotMatch(app,/automation\.state === "failed"/);
   assert.match(app,/watchedAutomation\.add\(a\.id\)/);
   assert.match(app,/automation\.state !== "success", 8000/);
+});
+test("shows explicit SIWC test progress and per-account results",()=>{
+  const started = "2026-12-20T08:00:00Z";
+  const accounts = [
+    {id:"a.json",email:"a@example.org"},
+    {id:"b.json",email:"b@example.org"},
+    {id:"c.json",email:"c@example.org"},
+  ];
+  const summary = summarizeTestReport(accounts, {
+    report:{group:"selected",mode:"siwc",started,total:2,done:2},
+    history:{
+      "a.json":[{method:"SIWC",verdict:"normal",detail:"SIWC 可用",at:"2026-12-20T08:00:05Z"}],
+      "b.json":[{method:"SIWC",verdict:"risk",detail:"订阅共享受限",at:"2026-12-20T08:00:06Z"}],
+      "c.json":[{method:"指纹",verdict:"risk",detail:"旧记录",at:"2026-12-20T08:00:07Z"}],
+    },
+  });
+  assert.equal(summary.label, "SIWC 测试");
+  assert.equal(summary.method, "SIWC");
+  assert.deepEqual(summary.counts, {normal:1,risk:1,unknown:0});
+  assert.deepEqual(summary.findings.map(item=>item.account.id), ["a.json","b.json"]);
+  assert.equal(summary.hasProblems, true);
+  assert.equal(verdictLabel("normal"), "正常");
+  assert.equal(verdictLabel("risk"), "风险");
+  assert.equal(verdictLabel("unknown"), "未判定");
+  const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  const css=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/style.css"),"utf8");
+  assert.ok(html.includes('id="testSummary"'));
+  assert.match(app,/pendingTest = \{ids:new Set\(ids\), mode, started:""\}/);
+  assert.match(app,/watchPendingTest\(data\)/);
+  assert.match(app,/summary\.label \+ "完成/);
+  assert.match(app,/renderTestSummary\(\)/);
+  assert.match(css,/\.af-testSummary/);
 });
 test("keeps browser password managers from filling the OAuth filter",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");

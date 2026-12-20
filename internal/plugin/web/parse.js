@@ -169,4 +169,66 @@ function accountActions(a) {
   };
 }
 
-if (typeof module !== "undefined") module.exports = {parseRows, matchedFiles, normalizeTwoFA, accountActions, filterAccounts, accountNeedsAttention};
+function verdictLabel(verdict) {
+  if (verdict === "normal") return "正常";
+  if (verdict === "risk") return "风险";
+  return "未判定";
+}
+
+function testModeLabel(mode) {
+  return mode === "siwc" ? "SIWC 测试" : "指纹测试";
+}
+
+// A selected test replaces the previous report, so its start timestamp lets
+// the page recover the exact per-account findings after a reload as well as
+// during live polling. Older inspection history is deliberately excluded.
+function summarizeTestReport(accounts, state) {
+  const report = state && state.report;
+  if (!report || report.group !== "selected" || (report.mode !== "siwc" && report.mode !== "fingerprint")) return null;
+  const method = report.mode === "siwc" ? "SIWC" : "指纹";
+  const threshold = Date.parse(report.started || "");
+  const findings = [];
+  for (const account of accounts || []) {
+    const history = state.history && state.history[account.id] || [];
+    for (let index = history.length - 1; index >= 0; index--) {
+      const finding = history[index];
+      if (!finding || finding.method !== method) continue;
+      const at = Date.parse(finding.at || "");
+      if (Number.isFinite(threshold) && Number.isFinite(at) && at < threshold) continue;
+      findings.push({account, finding});
+      break;
+    }
+  }
+  const counts = {normal:0, risk:0, unknown:0};
+  for (const item of findings) {
+    const verdict = item.finding.verdict;
+    counts[Object.prototype.hasOwnProperty.call(counts, verdict) ? verdict : "unknown"]++;
+  }
+  const total = Number.isFinite(report.total) ? report.total : findings.length;
+  const done = Number.isFinite(report.done) ? report.done : findings.length;
+  return {
+    mode: report.mode,
+    label: testModeLabel(report.mode),
+    method,
+    report,
+    findings,
+    counts,
+    total,
+    done,
+    hasProblems: !!report.error || counts.risk > 0 || counts.unknown > 0 || done < total || findings.length < total,
+  };
+}
+
+if (typeof module !== "undefined") {
+  module.exports = {
+    parseRows,
+    matchedFiles,
+    normalizeTwoFA,
+    accountActions,
+    filterAccounts,
+    accountNeedsAttention,
+    verdictLabel,
+    testModeLabel,
+    summarizeTestReport,
+  };
+}

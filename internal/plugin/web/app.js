@@ -41,6 +41,7 @@ let accountPage = 1, accountPageSize = 9, accountDensity = "even";
 const selectedAccounts = new Set();
 const quotaState = new Map();
 const watchedAutomation = new Set();
+let pendingTest = null;
 let noticeTimer;
 function notice(message, warn = false, timeout = 0) {
   clearTimeout(noticeTimer);
@@ -338,7 +339,9 @@ function accountCard(a, index) {
   const rate = history.length ? Math.round(normal / history.length * 100) : null;
   statusBar.append(blocks, node("span", rate === null ? "—" : rate + "%", "af-statusRate" + (rate === null ? "" : rate >= 90 ? " high" : rate >= 50 ? " medium" : " low")));
   health.append(healthHead, statusBar);
-  health.append(node("p", last ? [last.detail, last.action, date(last.at)].filter(Boolean).join(" · ") : "尚未检查", "af-lastResult"));
+  const verdict = last ? verdictLabel(last.verdict) : "";
+  const lastClass = "af-lastResult" + (last ? " " + (last.verdict === "normal" ? "af-verdictNormal" : last.verdict === "risk" ? "af-verdictRisk" : "af-verdictUnknown") : "");
+  health.append(node("p", last ? [last.method, verdict, last.detail, last.action, date(last.at)].filter(Boolean).join(" · ") : "尚未检查", lastClass));
   card.append(health);
 
   const badges = node("div", undefined, "af-pluginBadges");
@@ -436,6 +439,37 @@ function accountCard(a, index) {
   card.append(footer);
   return card;
 }
+function renderTestSummary() {
+  const box = $("testSummary");
+  const summary = summarizeTestReport(current?.accounts || [], current?.state || {});
+  if (!summary) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const running = !!current.running && current.state?.report?.started === summary.report.started;
+  box.hidden = false;
+  box.className = "af-testSummary " + (running ? "running" : summary.hasProblems ? "warn" : "success");
+  const head = node("div", undefined, "af-testSummaryHead");
+  head.append(node("strong", "最近 " + summary.label, "af-testSummaryTitle"),
+    node("span", running ? "测试中 " + summary.done + "/" + summary.total : summary.hasProblems ? "需关注" : "全部正常", "af-testSummaryState"));
+  const detail = node("div", undefined, "af-testSummaryBody");
+  if (running) {
+    detail.append(node("span", "已完成 " + summary.done + "/" + summary.total));
+  } else {
+    detail.append(node("span", ["正常 " + summary.counts.normal, "风险 " + summary.counts.risk, "未判定 " + summary.counts.unknown, "完成 " + summary.done + "/" + summary.total].join(" · ")));
+    if (summary.findings.length === 1) {
+      const item = summary.findings[0];
+      detail.append(node("span", [item.account.email || item.account.name || item.account.id, verdictLabel(item.finding.verdict), item.finding.detail].filter(Boolean).join(" · "), "af-testSummaryDetail"));
+    } else {
+      const issues = summary.findings.filter(item => item.finding.verdict !== "normal").slice(0, 2)
+        .map(item => [item.account.email || item.account.name || item.account.id, verdictLabel(item.finding.verdict), item.finding.detail].filter(Boolean).join(" · "));
+      if (issues.length) detail.append(node("span", issues.join("；"), "af-testSummaryDetail af-testSummaryIssue"));
+    }
+    if (summary.report.error) detail.append(node("span", "错误：" + summary.report.error, "af-testSummaryDetail af-testSummaryIssue"));
+  }
+  box.replaceChildren(head, detail);
+}
 function renderAccounts() {
   if (!current) return;
   const accounts = current.accounts || [];
@@ -529,27 +563,69 @@ async function refresh() {
   const runMode = r.group==="selected" ? "" : (r.apply?"同步启停":"仅检测");
   $("runStatus").textContent = !r.started ? "暂无巡检记录" :
     [runLabel,runMode,running?"检查中":"已结束",r.done+"/"+r.total,date(r.started),r.error].filter(Boolean).join(" · ");
-  renderAccounts();renderMatches();
+  renderAccounts();renderTestSummary();renderMatches();
   if (storage_error) notice(storage_error,true);
+  else watchPendingTest(data);
   clearTimeout(polling);
   const autoRunning = Object.values(state.automation || {}).some(x => x.state === "running");
   if (running || autoRunning) polling=setTimeout(()=>refresh().catch(e=>notice(e.message,true)),2500);
+}
+async function requestTest(ids, mode) {
+  const response = await api("run", {ids, mode});
+  pendingTest = {ids:new Set(ids), mode, started:""};
+  return response;
 }
 async function startTest(ids, mode) {
   if (!ids.length) return;
   const label = mode==="siwc" ? "SIWC 测试" : "指纹测试";
   const cost = mode==="siwc" ? "每个账号消耗 1 次模型请求。" : "每个账号最多消耗 3 次模型请求。";
   if (!confirm("将对 "+ids.length+" 个账号执行"+label+"，"+cost+"继续？")) return;
-  const response = await api("run", {ids, mode});
+  const response = await requestTest(ids, mode);
   notice("已开始"+label+"："+response.count+" 个账号");
   return response;
 }
 async function runSingleTest(a, mode) {
   const label = mode==="siwc" ? "SIWC 测试" : "指纹测试";
   if (!confirm("将对 " + (a.email || a.name) + " 执行" + label + "，继续？")) return;
-  await api("run", {ids:[a.id], mode});
+  await requestTest([a.id], mode);
   notice("已开始" + label + "：" + (a.email || a.name));
   await refresh();
+}
+function watchPendingTest(data) {
+  if (!pendingTest) return;
+  const report = data.state?.report;
+  if (!report || report.group !== "selected" || report.mode !== pendingTest.mode) return;
+  if (!pendingTest.started) pendingTest.started = report.started || "";
+  if (!pendingTest.started || report.started !== pendingTest.started || data.running) return;
+  const summary = summarizeTestReport(data.accounts || [], data.state || {});
+  const targets = pendingTest.ids;
+  pendingTest = null;
+  if (!summary) {
+    notice("测试已结束，但没有返回结果摘要。", true, 12000);
+    return;
+  }
+  const items = summary.findings.filter(item => targets.has(item.account.id));
+  if (!items.length) {
+    notice(summary.label + "结束，但没有返回账号结果" + (report.error ? "：" + report.error : "。"), true, 12000);
+    return;
+  }
+  if (targets.size === 1 && items.length === 1) {
+    const item = items[0];
+    const verdict = verdictLabel(item.finding.verdict);
+    const message = summary.label + "完成 · " + (item.account.email || item.account.name || item.account.id) + " · " + verdict +
+      (item.finding.detail ? " · " + item.finding.detail : "") + (report.error ? " · " + report.error : "");
+    notice(message, item.finding.verdict !== "normal" || !!report.error, 12000);
+    return;
+  }
+  const counts = {normal:0, risk:0, unknown:0};
+  for (const item of items) {
+    const verdict = item.finding.verdict;
+    counts[Object.prototype.hasOwnProperty.call(counts, verdict) ? verdict : "unknown"]++;
+  }
+  const missing = Math.max(0, targets.size - items.length);
+  const message = summary.label + "完成：正常 " + counts.normal + " · 风险 " + counts.risk + " · 未判定 " + counts.unknown +
+    (missing ? " · 未返回 " + missing : "") + (report.error ? " · " + report.error : "");
+  notice(message, counts.risk > 0 || counts.unknown > 0 || missing > 0 || !!report.error, 12000);
 }
 async function runBatchTest(mode) {
   const ids = [...selectedAccounts];

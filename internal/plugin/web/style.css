@@ -177,7 +177,20 @@ dialog::backdrop{background:rgba(7,20,26,.58);backdrop-filter:blur(5px)}
 .af-statusBlock.normal{background:var(--brand)}.af-statusBlock.risk{background:var(--warn)}.af-statusBlock.unknown{background:color-mix(in srgb,var(--warn) 55%,var(--muted))}
 .af-statusRate{min-width:40px;color:var(--muted);font:650 11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;text-align:right;font-variant-numeric:tabular-nums}
 .af-statusRate.high{color:var(--brand)}.af-statusRate.medium,.af-statusRate.low{color:var(--warn)}
-.af-lastResult{overflow:hidden;margin:0;color:var(--muted);font-size:11.5px;line-height:1.4;white-space:nowrap;text-overflow:ellipsis}
+.af-lastResult{display:-webkit-box;overflow:hidden;margin:0;color:var(--muted);font-size:11.5px;line-height:1.4;white-space:normal;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.af-lastResult.af-verdictNormal{color:var(--brand);font-weight:600}
+.af-lastResult.af-verdictRisk,.af-lastResult.af-verdictUnknown{color:var(--warn);font-weight:600}
+.af-testSummary{display:flex;flex-direction:column;gap:5px;padding:11px 13px;border:1px solid var(--edge);border-radius:12px;background:var(--bg-2);color:var(--ink-soft);font-size:12px;line-height:1.45}
+.af-testSummary.running{border-color:color-mix(in srgb,var(--brand) 28%,var(--edge));background:var(--brand-soft)}
+.af-testSummary.success{border-color:color-mix(in srgb,var(--brand) 28%,var(--edge));background:color-mix(in srgb,var(--brand-soft) 65%,var(--bg-2))}
+.af-testSummary.warn{border-color:var(--warn-edge);background:var(--warn-soft)}
+.af-testSummaryHead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
+.af-testSummaryTitle{font-size:12.5px;font-weight:700;color:var(--ink)}
+.af-testSummaryState{padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--paper-solid) 68%,transparent);color:var(--muted);font-size:11px;font-weight:650}
+.af-testSummary.success .af-testSummaryState{color:var(--brand)}
+.af-testSummary.warn .af-testSummaryState,.af-testSummaryIssue{color:var(--warn)}
+.af-testSummaryBody{display:flex;flex-wrap:wrap;gap:4px 10px;font-variant-numeric:tabular-nums}
+.af-testSummaryDetail{font-weight:600}
 .af-pluginBadges{display:flex;flex-wrap:wrap;gap:6px}
 .af-miniBadge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--edge);border-radius:9999px;background:var(--bg-2);color:var(--muted);font-size:11px;font-weight:600;line-height:1.45}
 .af-miniBadge.good{color:var(--brand);border-color:color-mix(in srgb,var(--brand) 24%,transparent);background:var(--brand-soft)}
