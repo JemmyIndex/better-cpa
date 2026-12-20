@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(routes["routes"]) == 10
     assert any(r["Path"].endswith("/automation") for r in routes["routes"])
     assert any(r["Path"].endswith("/status") for r in routes["routes"])
-    assert any(r["Path"].endswith("/quota") for r in routes["routes"])
+    assert any(r["Path"].endswith("/quota-query") for r in routes["routes"])
     html = get(routes["resources"][0]["Path"])
     state = get("/v0/management/plugins/better-cpa/state")
     assert b"private-test" not in state

@@ -123,7 +123,7 @@ test("queries and renders per-account quota windows",()=>{
   const css=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/style.css"),"utf8");
   const quotaGo=fs.readFileSync(path.join(__dirname,"../internal/plugin/quota.go"),"utf8");
   assert.match(html,/刷新本页额度/);
-  assert.match(app,/api\("quota", \{id:a\.id\}\)/);
+  assert.match(app,/api\("quota-query", \{id:a\.id\}\)/);
   assert.match(app,/renderQuotaSection\(a\)/);
   assert.match(quotaGo,/5 小时限额/);
   assert.match(quotaGo,/周限额/);

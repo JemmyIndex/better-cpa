@@ -235,7 +235,7 @@ async function refreshQuotas(accounts) {
   let ok = 0, failed = 0;
   for (const a of targets) {
     try {
-      const data = await api("quota", {id:a.id});
+      const data = await api("quota-query", {id:a.id});
       quotaState.set(a.id, {status:"success", data});
       ok++;
     } catch (error) {
