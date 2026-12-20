@@ -40,10 +40,18 @@ let current, rows = [], polling, flow, dirty = false, sequence = 0;
 let accountPage = 1, accountPageSize = 9, accountDensity = "even";
 const selectedAccounts = new Set();
 const quotaState = new Map();
-function notice(message, warn = false) {
+const watchedAutomation = new Set();
+let noticeTimer;
+function notice(message, warn = false, timeout = 0) {
+  clearTimeout(noticeTimer);
   $("message").textContent = message;
   $("message").hidden = !message;
   $("message").className = warn ? "warn" : "";
+  if (message && timeout > 0) {
+    noticeTimer = setTimeout(() => {
+      if ($("message").textContent === message) $("message").hidden = true;
+    }, timeout);
+  }
 }
 async function api(path, data, method = data ? "POST" : "GET") {
   const headers = {"Content-Type":"application/json"};
@@ -338,9 +346,8 @@ function accountCard(a, index) {
   if (!a.use_siwc || !a.known) badges.append(node("span", modeText, "af-miniBadge " + (a.known && !(a.use_siwc && !a.bound) ? "good" : "warn")));
   badges.append(node("span", a.credential_saved ? "凭据已保存" : "凭据未保存", "af-miniBadge " + (a.credential_saved ? "good" : "")));
   if (linked) badges.append(node("span", "已关联邮箱", "af-miniBadge good"));
-  if (automation) {
-    const label = automation.state === "running" ? "自动化进行中" : automation.state === "success" ? "自动化成功" : automation.state === "canceled" ? "自动化已停止" : "自动化失败";
-    badges.append(node("span", label + (automation.step || automation.message ? " · " + (automation.step || automation.message) : ""), "af-miniBadge " + (automation.state === "success" ? "good" : automation.state === "failed" ? "warn" : "")));
+  if (automation?.state === "running") {
+    badges.append(node("span", "自动化进行中" + (automation.step ? " · " + automation.step : ""), "af-miniBadge"));
   }
   if (a.credential_saved && !current.ready) badges.append(node("span", "已保存凭据 · 配置管理密钥后可自动化", "af-miniBadge"));
   card.append(badges);
@@ -488,6 +495,14 @@ async function refresh() {
   const accountIDs = new Set(accounts.map(a=>a.id));
   for (const id of selectedAccounts) if (!accountIDs.has(id)) selectedAccounts.delete(id);
   for (const id of quotaState.keys()) if (!accountIDs.has(id)) quotaState.delete(id);
+  for (const [id, automation] of Object.entries(state.automation || {})) {
+    if (!watchedAutomation.has(id) || automation.state === "running") continue;
+    watchedAutomation.delete(id);
+    const account = accounts.find(a=>a.id===id);
+    const actionLabel = automation.action === "relogin" ? "自动重新登录" : "自动绑定 SIWC";
+    const outcome = automation.state === "success" ? "已完成" : automation.state === "canceled" ? "已停止" : "失败：" + (automation.message || "请稍后重试");
+    notice(actionLabel + " · " + (account?.email || id) + " · " + outcome, automation.state !== "success", 8000);
+  }
   const c = state.config, r = state.report;
   $("count").textContent = accounts.length;
   $("offCount").textContent = accounts.filter(a=>a.disabled).length;
@@ -747,6 +762,7 @@ action("link",async()=>{
 });
 async function runAutomation(a,action){
   await api("automation",{id:a.id,action});
+  watchedAutomation.add(a.id);
   notice((action==="siwc"?"已启动自动绑定 SIWC：":"已启动自动重新登录：")+(a.email||a.name));
   await refresh();
 }

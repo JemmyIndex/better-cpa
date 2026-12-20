@@ -131,6 +131,14 @@ test("queries and renders per-account quota windows",()=>{
   assert.match(app,/刷新额度/);
   assert.ok(css.includes(".af-quotaBar") && css.includes(".af-codexPlan"));
 });
+test("does not keep completed automation failures on cards",()=>{
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  assert.match(app,/automation\?\.state === "running"/);
+  assert.doesNotMatch(app,/自动化失败/);
+  assert.doesNotMatch(app,/automation\.state === "failed"/);
+  assert.match(app,/watchedAutomation\.add\(a\.id\)/);
+  assert.match(app,/automation\.state !== "success", 8000/);
+});
 test("keeps browser password managers from filling the OAuth filter",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
   const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
