@@ -78,3 +78,40 @@ func TestCredentialKeyFileAndValidation(t *testing.T) {
 		t.Fatal("invalid TOTP accepted")
 	}
 }
+
+func TestOAuthCredentialEncryptionRoundTrip(t *testing.T) {
+	t.Setenv("BETTER_CPA_CREDENTIAL_KEY_FILE", "")
+	t.Setenv("BETTER_CPA_MANAGEMENT_KEY", "")
+	t.Setenv("BETTER_CPA_CREDENTIAL_KEY", "dedicated-oauth-test-key")
+	plain := accountCredential{
+		Email:        "oauth@example.org",
+		RefreshToken: "synthetic-refresh-token",
+		AccessToken:  "synthetic-access-token",
+		IDToken:      "synthetic-id-token",
+		AccountID:    "synthetic-account-id",
+		LastRefresh:  "2026-12-19T00:00:00Z",
+		Expired:      "2026-12-19T01:00:00Z",
+		PlanType:     "plus",
+	}
+	blob, err := sealCredential("file-oauth", "OAUTH@example.org", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(blob)
+	for _, secret := range []string{plain.RefreshToken, plain.AccessToken, plain.IDToken} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatal("encrypted OAuth blob leaked plaintext")
+		}
+	}
+	opened, err := openCredential("file-oauth", "oauth@example.org", blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.RefreshToken != plain.RefreshToken || opened.AccessToken != plain.AccessToken || opened.IDToken != plain.IDToken ||
+		opened.AccountID != plain.AccountID || opened.PlanType != plain.PlanType || opened.Password != "" || opened.TwoFA != "" {
+		t.Fatalf("unexpected OAuth round trip: %+v", opened)
+	}
+	if _, err := openCredential("other-file", "oauth@example.org", blob); err == nil {
+		t.Fatal("OAuth blob accepted for another auth id")
+	}
+}

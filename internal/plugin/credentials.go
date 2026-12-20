@@ -23,9 +23,28 @@ const (
 // accountCredential is the plaintext kept only in memory for an automation run.
 // It must never be serialized into state, responses, logs, or test fixtures.
 type accountCredential struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	TwoFA    string `json:"twofa"`
+	Email        string `json:"email"`
+	Password     string `json:"password,omitempty"`
+	TwoFA        string `json:"twofa,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	AccessToken  string `json:"access_token,omitempty"`
+	IDToken      string `json:"id_token,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	LastRefresh  string `json:"last_refresh,omitempty"`
+	Expired      string `json:"expired,omitempty"`
+	PlanType     string `json:"plan_type,omitempty"`
+}
+
+func (c accountCredential) canPasswordLogin() bool {
+	return c.Password != "" && c.TwoFA != ""
+}
+
+func (c accountCredential) canRefreshOAuth() bool {
+	return c.RefreshToken != ""
+}
+
+func (c accountCredential) hasOAuthMaterial() bool {
+	return c.RefreshToken != "" || c.AccessToken != "" || c.IDToken != ""
 }
 
 type encryptedCredential struct {
@@ -107,17 +126,27 @@ func sealCredential(authID, email string, credential accountCredential) (encrypt
 	if authID == "" || !validEmail(email) {
 		return encryptedCredential{}, errors.New("关联账号标识无效")
 	}
-	if credential.Password == "" || len(credential.Password) > 4096 {
-		return encryptedCredential{}, errors.New("密码为空或过长")
+	if credential.Password != "" {
+		if len(credential.Password) > 4096 {
+			return encryptedCredential{}, errors.New("密码过长")
+		}
+		secret, err := normalizeTOTPSecret(credential.TwoFA)
+		if err != nil {
+			return encryptedCredential{}, err
+		}
+		if _, err := decodeTOTPSecret(secret); err != nil {
+			return encryptedCredential{}, err
+		}
+		credential.TwoFA = secret
+	} else if credential.TwoFA != "" {
+		return encryptedCredential{}, errors.New("已保存的 2FA 密钥缺少对应密码")
 	}
-	secret, err := normalizeTOTPSecret(credential.TwoFA)
-	if err != nil {
+	if !credential.canPasswordLogin() && !credential.hasOAuthMaterial() {
+		return encryptedCredential{}, errors.New("密码或 OAuth 凭证为空")
+	}
+	if err := normalizeOAuthCredential(&credential); err != nil {
 		return encryptedCredential{}, err
 	}
-	if _, err := decodeTOTPSecret(secret); err != nil {
-		return encryptedCredential{}, err
-	}
-	credential.TwoFA = secret
 	key, err := credentialKey()
 	if err != nil {
 		return encryptedCredential{}, err
@@ -181,16 +210,44 @@ func openCredential(authID, email string, blob encryptedCredential) (accountCred
 	}
 	defer clear(plain)
 	var credential accountCredential
-	if json.Unmarshal(plain, &credential) != nil || emailKey(credential.Email) != email || credential.Password == "" {
+	if json.Unmarshal(plain, &credential) != nil || emailKey(credential.Email) != email {
 		return accountCredential{}, errors.New("已保存的账号凭据校验失败")
 	}
-	secret, err := normalizeTOTPSecret(credential.TwoFA)
-	if err != nil {
-		return accountCredential{}, errors.New("已保存的 2FA 密钥无效")
+	if credential.Password != "" {
+		secret, err := normalizeTOTPSecret(credential.TwoFA)
+		if err != nil {
+			return accountCredential{}, errors.New("已保存的 2FA 密钥无效")
+		}
+		credential.TwoFA = secret
+	} else if credential.TwoFA != "" {
+		return accountCredential{}, errors.New("已保存的账号凭据校验失败")
+	}
+	if !credential.canPasswordLogin() && !credential.hasOAuthMaterial() {
+		return accountCredential{}, errors.New("已保存的账号凭据校验失败")
+	}
+	if err := normalizeOAuthCredential(&credential); err != nil {
+		return accountCredential{}, errors.New("已保存的 OAuth 凭据无效")
 	}
 	credential.Email = email
-	credential.TwoFA = secret
 	return credential, nil
+}
+
+func normalizeOAuthCredential(credential *accountCredential) error {
+	for _, value := range []*string{
+		&credential.RefreshToken, &credential.AccessToken, &credential.IDToken,
+		&credential.AccountID, &credential.LastRefresh, &credential.Expired, &credential.PlanType,
+	} {
+		*value = strings.TrimSpace(*value)
+		if len(*value) > 32<<10 {
+			return errors.New("OAuth 凭据字段过长")
+		}
+		for _, r := range *value {
+			if r < 0x20 || r == 0x7f {
+				return errors.New("OAuth 凭据字段包含无效字符")
+			}
+		}
+	}
+	return nil
 }
 
 func validEmail(value string) bool {

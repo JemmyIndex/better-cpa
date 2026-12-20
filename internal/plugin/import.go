@@ -18,12 +18,14 @@ type splitRequest struct {
 	Import bool   `json:"import"`
 }
 type splitResult struct {
-	Count       int                   `json:"count"`
-	Records     []credentials.Summary `json:"records"`
-	Skipped     []int                 `json:"skipped,omitempty"`
-	Imported    []string              `json:"imported"`
-	FailedIndex int                   `json:"failed_index,omitempty"`
-	Error       string                `json:"error,omitempty"`
+	Count                int                   `json:"count"`
+	Records              []credentials.Summary `json:"records"`
+	Skipped              []int                 `json:"skipped,omitempty"`
+	Imported             []string              `json:"imported"`
+	CredentialsSaved     int                   `json:"credentials_saved,omitempty"`
+	CredentialSaveFailed int                   `json:"credential_save_failed,omitempty"`
+	FailedIndex          int                   `json:"failed_index,omitempty"`
+	Error                string                `json:"error,omitempty"`
 }
 
 type hostAuthSaveRequest struct {
@@ -84,6 +86,15 @@ func split(body []byte, host hostCall) managementResponse {
 				name = saved.Name
 			}
 			result.Imported = append(result.Imported, name)
+			// CPA has accepted the file. Keep an encrypted plugin-side copy for
+			// token-backed re-login; failures here never trigger a duplicate import.
+			if credential, ok := importedCredential(r); ok {
+				if rememberImportedCredential(name, credential.Email, credential) {
+					result.CredentialsSaved++
+				} else {
+					result.CredentialSaveFailed++
+				}
+			}
 		}
 	}
 	return jsonResponse(http.StatusOK, result)

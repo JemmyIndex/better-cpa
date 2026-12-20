@@ -34,12 +34,17 @@ type credential struct {
 }
 
 type metadata struct {
-	AccountID string          `json:"account_id"`
-	Email     string          `json:"email"`
-	UseSIWC   json.RawMessage `json:"use_siwc"`
-	Access    string          `json:"access_token"`
-	Proxy     string          `json:"proxy_url"`
-	SIWC      struct {
+	AccountID   string          `json:"account_id"`
+	Email       string          `json:"email"`
+	UseSIWC     json.RawMessage `json:"use_siwc"`
+	Access      string          `json:"access_token"`
+	Refresh     string          `json:"refresh_token"`
+	IDToken     string          `json:"id_token"`
+	LastRefresh string          `json:"last_refresh"`
+	Expired     string          `json:"expired"`
+	PlanType    string          `json:"plan_type"`
+	Proxy       string          `json:"proxy_url"`
+	SIWC        struct {
 		Access   string `json:"access_token"`
 		Refresh  string `json:"refresh_token"`
 		ClientID string `json:"client_id"`

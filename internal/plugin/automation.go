@@ -76,6 +76,12 @@ func startAutomation(req managementRequest) managementResponse {
 	if err != nil {
 		return jsonError(409, err.Error())
 	}
+	if in.Action == "siwc" && !credential.canPasswordLogin() {
+		return jsonError(400, "自动绑定 SIWC 需要已关联的账号密码和 2FA 密钥")
+	}
+	if in.Action == "relogin" && !credential.canRefreshOAuth() && !credential.canPasswordLogin() {
+		return jsonError(400, "未保存可用的 OAuth 刷新令牌或账号密码，无法自动重新登录")
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), automationTimeout)
 	mu.Lock()
@@ -296,6 +302,28 @@ func performAutomation(ctx context.Context, id, email string, creds accountCrede
 	}
 	if target.Email != "" && emailKey(target.Email) != emailKey(email) {
 		return "", errors.New("关联邮箱与认证文件不一致，请重新关联")
+	}
+
+	if action == "relogin" && creds.canRefreshOAuth() {
+		setAutomationStep(id, "刷新 OAuth 令牌")
+		updated, refreshErr := refreshImportedOAuth(ctx, *target, creds)
+		if refreshErr == nil {
+			setAutomationStep(id, "复核目标账号")
+			if err := verifyAutomationTarget(ctx, id, action); err != nil {
+				return "", err
+			}
+			return "OAuth 凭据自动续期完成", nil
+		}
+		// Fall back to account credentials only when no token rotation happened.
+		if updated.RefreshToken != creds.RefreshToken || !creds.canPasswordLogin() {
+			return "", refreshErr
+		}
+	}
+	if action == "siwc" && !creds.canPasswordLogin() {
+		return "", errors.New("自动绑定 SIWC 需要账号密码和 2FA 密钥")
+	}
+	if action == "relogin" && !creds.canPasswordLogin() {
+		return "", errors.New("未保存可用的 OAuth 刷新令牌或账号密码，无法自动重新登录")
 	}
 
 	setAutomationStep(id, "创建 OAuth 会话")
@@ -533,6 +561,9 @@ func verifyAutomationTarget(ctx context.Context, id, action string) error {
 			last = err
 			continue
 		}
+		if action == "relogin" {
+			refreshSignInState(accounts)
+		}
 		found := false
 		for i := range accounts {
 			if accounts[i].ID != id {
@@ -546,6 +577,10 @@ func verifyAutomationTarget(ctx context.Context, id, action string) error {
 			}
 			if action == "siwc" && !accounts[i].Bound {
 				last = errors.New("CPA 报告完成，但 SIWC 仍未绑定")
+				break
+			}
+			if action == "relogin" && accounts[i].RequiresSignIn {
+				last = errors.New("新凭据仍要求重新登录")
 				break
 			}
 			return nil

@@ -32,9 +32,11 @@ func view(req managementRequest) managementResponse {
 	if err != nil {
 		return jsonError(502, err.Error())
 	}
+	observed := make([]metadata, len(accounts))
 	for i := range accounts {
-		accounts[i].read()
+		observed[i] = accounts[i].read()
 	}
+	syncObservedOAuthCredentials(accounts, observed)
 	refreshSignInState(accounts)
 	ready := key() != ""
 	mu.Lock()
@@ -109,7 +111,7 @@ func link(req managementRequest) managementResponse {
 	}
 
 	pendingLinks := map[string]string{}
-	pendingCredentials := map[string]encryptedCredential{}
+	pendingPasswords := map[string]preparedCredential{}
 	if len(prepared) > 0 || len(legacy) > 0 {
 		accounts, err := list()
 		if err != nil {
@@ -133,22 +135,33 @@ func link(req managementRequest) managementResponse {
 		for _, c := range prepared {
 			if ids := index[c.email]; len(ids) == 1 {
 				id := ids[0]
-				blob, err := sealCredential(id, c.email, accountCredential{Email: c.email, Password: c.password, TwoFA: c.twofa})
-				if err != nil {
-					return jsonError(409, err.Error())
-				}
 				pendingLinks[id] = c.email
-				pendingCredentials[id] = blob
+				pendingPasswords[id] = c
 			}
 		}
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	for id := range pendingCredentials {
+	for id := range pendingPasswords {
 		if _, active := autoActive[id]; active {
 			return jsonError(409, "该账号有自动化任务运行中，请先停止或等待完成")
 		}
+	}
+	pendingCredentials := map[string]encryptedCredential{}
+	for id, c := range pendingPasswords {
+		credential := accountCredential{Email: c.email, Password: c.password, TwoFA: c.twofa}
+		if oldBlob, ok := state.Credentials[id]; ok {
+			// A password link must not erase an OAuth backup captured at import time.
+			if existing, err := openCredential(id, c.email, oldBlob); err == nil {
+				mergeOAuthCredential(&credential, existing)
+			}
+		}
+		blob, err := sealCredential(id, c.email, credential)
+		if err != nil {
+			return jsonError(409, err.Error())
+		}
+		pendingCredentials[id] = blob
 	}
 	if in.Remove != "" {
 		if cancel, active := autoActive[in.Remove]; active {

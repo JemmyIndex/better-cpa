@@ -340,6 +340,119 @@ func TestTimerAndStop(t *testing.T) {
 	}
 }
 
+func TestImportSavesOAuthCredential(t *testing.T) {
+	setup(t)
+	const savedName = "codex-sample-id.json"
+	host = func(method string, payload any) (json.RawMessage, error) {
+		if method != "host.auth.save" {
+			return nil, errors.New("unexpected host call")
+		}
+		request, ok := payload.(hostAuthSaveRequest)
+		if !ok {
+			t.Fatalf("unexpected save payload type %T", payload)
+		}
+		if !strings.HasSuffix(request.Name, ".json") || !strings.Contains(string(request.JSON), `"type":"codex"`) {
+			t.Fatalf("unexpected save request: %+v", request)
+		}
+		return json.RawMessage(`{"name":"` + savedName + `"}`), nil
+	}
+	body, _ := json.Marshal(splitRequest{Text: `{"type":"codex","email":"Sample@example.org","access_token":"synthetic-access-token","refresh_token":"synthetic-refresh-token","id_token":"synthetic-id-token","account_id":"synthetic-account-id","last_refresh":"2026-12-19T00:00:00Z","expired":"2026-12-19T01:00:00Z","plan_type":"plus"}`, Import: true})
+	response := split(body, host)
+	var result splitResult
+	if response.StatusCode != http.StatusOK || json.Unmarshal(response.Body, &result) != nil || result.CredentialsSaved != 1 || len(result.Imported) != 1 {
+		t.Fatalf("import response: %d %s", response.StatusCode, response.Body)
+	}
+	if !strings.Contains(string(response.Body), `"credentials_saved":1`) {
+		t.Fatalf("missing automatic credential count: %s", response.Body)
+	}
+	mu.Lock()
+	link, linked := state.Links[savedName]
+	blob, saved := state.Credentials[savedName]
+	mu.Unlock()
+	if !linked || link != "sample@example.org" || !saved {
+		t.Fatalf("imported credential was not linked: %q %v %v", link, linked, saved)
+	}
+	opened, err := openCredential(savedName, "sample@example.org", blob)
+	if err != nil || opened.RefreshToken != "synthetic-refresh-token" || opened.AccessToken != "synthetic-access-token" || opened.PlanType != "plus" {
+		t.Fatalf("unexpected imported credential: %+v %v", opened, err)
+	}
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"synthetic-access-token", "synthetic-refresh-token", "synthetic-id-token"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatal("state file leaked imported OAuth credential")
+		}
+	}
+}
+
+func TestViewSyncsExistingOAuthCredential(t *testing.T) {
+	setup(t)
+	t.Setenv("BETTER_CPA_MANAGEMENT_KEY", "")
+	t.Setenv("BETTER_CPA_CREDENTIAL_KEY", "dedicated-sync-test-key")
+	host = func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[{"id":"file-a","auth_index":"1","type":"codex","email":"sample@example.org"}]}`), nil
+		case "host.auth.get":
+			return json.RawMessage(`{"json":{"type":"codex","email":"sample@example.org","access_token":"synthetic-sync-access","refresh_token":"synthetic-sync-refresh","id_token":"synthetic-sync-id","account_id":"synthetic-account","last_refresh":"2026-12-19T00:00:00Z","expired":"2026-12-19T01:00:00Z"}}`), nil
+		default:
+			return nil, errors.New("unexpected host call")
+		}
+	}
+	response := view(managementRequest{})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("view status: %d %s", response.StatusCode, response.Body)
+	}
+	var parsed struct {
+		Accounts []credential `json:"accounts"`
+	}
+	if json.Unmarshal(response.Body, &parsed) != nil || len(parsed.Accounts) != 1 || !parsed.Accounts[0].CredentialSaved {
+		t.Fatalf("existing OAuth credential was not reflected in view: %s", response.Body)
+	}
+	for _, secret := range []string{"synthetic-sync-access", "synthetic-sync-refresh", "synthetic-sync-id"} {
+		if strings.Contains(string(response.Body), secret) {
+			t.Fatal("view leaked synced OAuth credential")
+		}
+	}
+	mu.Lock()
+	blob := state.Credentials["file-a"]
+	link := state.Links["file-a"]
+	mu.Unlock()
+	opened, err := openCredential("file-a", "sample@example.org", blob)
+	if err != nil || opened.RefreshToken != "synthetic-sync-refresh" || link != "sample@example.org" {
+		t.Fatalf("existing OAuth credential not captured: %+v %q %v", opened, link, err)
+	}
+}
+
+func TestPasswordLinkPreservesOAuthBackup(t *testing.T) {
+	setup(t)
+	host = func(method string, payload any) (json.RawMessage, error) {
+		if method != "host.auth.list" {
+			return nil, errors.New("unexpected host call")
+		}
+		return json.RawMessage(`{"files":[{"id":"file-a","auth_index":"1","type":"codex","email":"sample@example.org"}]}`), nil
+	}
+	if !rememberImportedCredential("file-a", "sample@example.org", accountCredential{
+		Email: "sample@example.org", RefreshToken: "synthetic-old-refresh", AccessToken: "synthetic-old-access",
+	}) {
+		t.Fatal("OAuth backup was not remembered")
+	}
+	response := link(managementRequest{Body: []byte(`{"accounts":[{"email":"sample@example.org","password":"synthetic-password","twofa":"JBSWY3DPEHPK3PXP"}]}`)})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("password link failed: %d %s", response.StatusCode, response.Body)
+	}
+	mu.Lock()
+	blob := state.Credentials["file-a"]
+	mu.Unlock()
+	opened, err := openCredential("file-a", "sample@example.org", blob)
+	if err != nil || opened.Password != "synthetic-password" || opened.TwoFA != "JBSWY3DPEHPK3PXP" ||
+		opened.RefreshToken != "synthetic-old-refresh" || opened.AccessToken != "synthetic-old-access" {
+		t.Fatalf("password link lost OAuth backup: %+v %v", opened, err)
+	}
+}
+
 func TestCorruptState(t *testing.T) {
 	setup(t)
 	Quiesce()

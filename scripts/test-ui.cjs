@@ -96,6 +96,14 @@ test("supports OAuth batch selection and actions in the dashboard",()=>{
   assert.match(app,/data-batch-test/);
   assert.match(app,/data-batch-auto/);
 });
+test("shows automatic OAuth credential saving during import",()=>{
+  const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
+  const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");
+  assert.match(html,/自动加密保存其中的 Codex OAuth 凭证/);
+  assert.match(app,/credentials_saved/);
+  assert.match(app,/credential_save_failed/);
+  assert.match(app,/已自动加密保存/);
+});
 test("keeps browser password managers from filling the OAuth filter",()=>{
   const html=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/ui.html"),"utf8");
   const app=fs.readFileSync(path.join(__dirname,"../internal/plugin/web/app.js"),"utf8");

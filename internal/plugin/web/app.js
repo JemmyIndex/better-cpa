@@ -331,7 +331,11 @@ action("import",async()=>{
   try{
     const r=await api("import",{text:$("json").value,import:true});
     $("json").value="";$("previewText").textContent="已保存\n"+r.imported.join("\n");
-    notice("已导入 "+r.imported.length+" 个认证文件");await refresh();
+    const saved=Number(r.credentials_saved||0), failed=Number(r.credential_save_failed||0);
+    let message="已导入 "+r.imported.length+" 个认证文件";
+    if(saved) message+="，已自动加密保存 "+saved+" 组 OAuth 凭据";
+    if(failed) message+="，另有 "+failed+" 组凭据未能加密保存";
+    notice(message,failed>0);await refresh();
   }finally{$("json").disabled=false;$("preview").disabled=false;$("clear").disabled=false;}
 });
 $("paste").onpaste=e=>{

@@ -279,6 +279,8 @@ func setupAutomationFixture(t *testing.T, manualOTP bool) (*openAIMock, *atomic.
 			} else {
 				io.WriteString(w, `{"status":"ok"}`)
 			}
+		case "/v8/management/credentials":
+			io.WriteString(w, `{"files":[]}`)
 		default:
 			t.Errorf("unexpected CPA request %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -513,5 +515,145 @@ func TestLoginHelperAcceptsMatchingCallbackWithClientID(t *testing.T) {
 	callback, enabled, err := runLoginHelper(context.Background(), "https://auth.openai.com/api/accounts/authorize?state=expected", "a@example.org", "synthetic", "JBSWY3DPEHPK3PXP")
 	if !enabled || err != nil || !strings.Contains(callback, "client_id=siwc-client") {
 		t.Fatalf("helper callback rejected: enabled=%v err=%v callback=%q", enabled, err, callback)
+	}
+}
+
+type oauthRefreshFixture struct {
+	fileJSON  atomic.Value
+	saveCalls atomic.Int32
+	exchanges atomic.Int32
+}
+
+func setupOAuthReloginFixture(t *testing.T, tokenStatus int, tokenBody string) *oauthRefreshFixture {
+	t.Helper()
+	setup(t)
+	t.Setenv("BETTER_CPA_MANAGEMENT_KEY", "test-key")
+	t.Setenv("BETTER_CPA_CREDENTIAL_KEY", "dedicated-oauth-automation-key")
+	const fileName = "target.json"
+	fixture := &oauthRefreshFixture{}
+	fixture.fileJSON.Store(`{"type":"codex","email":"sample@example.org","access_token":"synthetic-old-access","refresh_token":"synthetic-old-refresh","id_token":"synthetic-old-id","account_id":"synthetic-account","last_refresh":"2026-12-18T00:00:00Z","expired":"2026-12-19T00:00:00Z","disabled":false,"note":"keep-me"}`)
+	host = func(method string, payload any) (json.RawMessage, error) {
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[{"id":"target.json","auth_index":"target-index","type":"codex","email":"sample@example.org"}]}`), nil
+		case "host.auth.get":
+			return json.RawMessage(`{"name":"target.json","json":` + fixture.fileJSON.Load().(string) + `}`), nil
+		case "host.auth.save":
+			request, ok := payload.(hostAuthSaveRequest)
+			if !ok || request.Name != fileName {
+				t.Fatalf("unexpected auth save request: %#v", payload)
+			}
+			fixture.fileJSON.Store(string(request.JSON))
+			fixture.saveCalls.Add(1)
+			return json.RawMessage(`{"name":"target.json"}`), nil
+		default:
+			return nil, errors.New("unexpected host call: " + method)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/management/plugins":
+			io.WriteString(w, `{"plugins":[{"id":"better-cpa","registered":true}]}`)
+		case "/v8/management/credentials":
+			io.WriteString(w, `{"files":[{"id":"target.json","name":"target.json","requires_sign_in":false}]}`)
+		default:
+			t.Errorf("unexpected CPA request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("BETTER_CPA_PORT", strings.Split(server.URL, ":")[2])
+	previous := openAIHTTPClientFactory
+	openAIHTTPClientFactory = func() (*http.Client, error) {
+		return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != openAITokenURL || r.Method != http.MethodPost {
+				t.Fatalf("unexpected token refresh request: %s %s", r.Method, r.URL.String())
+			}
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("client_id") != openAICodexClientID ||
+				r.Form.Get("refresh_token") != "synthetic-old-refresh" || r.Form.Get("scope") != oauthRefreshScopeValue {
+				t.Fatalf("unexpected token refresh form: %#v", r.Form)
+			}
+			fixture.exchanges.Add(1)
+			return &http.Response{
+				StatusCode: tokenStatus,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tokenBody)),
+			}, nil
+		})}, nil
+	}
+	t.Cleanup(func() { openAIHTTPClientFactory = previous })
+	if !rememberImportedCredential(fileName, "sample@example.org", accountCredential{
+		Email: "sample@example.org", RefreshToken: "synthetic-old-refresh", AccessToken: "synthetic-old-access",
+		IDToken: "synthetic-old-id", AccountID: "synthetic-account",
+		LastRefresh: "2026-12-18T00:00:00Z", Expired: "2026-12-19T00:00:00Z",
+	}) {
+		t.Fatal("OAuth credential was not remembered")
+	}
+	return fixture
+}
+
+func TestOAuthAutoReloginRefreshesAndRotates(t *testing.T) {
+	fixture := setupOAuthReloginFixture(t, http.StatusOK, `{"access_token":"synthetic-new-access","refresh_token":"synthetic-new-refresh","id_token":"synthetic-new-id","expires_in":3600,"token_type":"Bearer"}`)
+	if response := startAutomation(managementRequest{Body: []byte(`{"id":"target.json","action":"relogin"}`)}); response.StatusCode != http.StatusAccepted {
+		t.Fatalf("start OAuth relogin: %d %s", response.StatusCode, response.Body)
+	}
+	status := waitForAutomation(t, "target.json")
+	if status.State != "success" || status.Action != "relogin" || !strings.Contains(status.Message, "OAuth") {
+		t.Fatalf("unexpected OAuth relogin status: %+v", status)
+	}
+	if fixture.exchanges.Load() != 1 || fixture.saveCalls.Load() != 1 {
+		t.Fatalf("unexpected exchange/save counts: %d/%d", fixture.exchanges.Load(), fixture.saveCalls.Load())
+	}
+	var saved map[string]any
+	if err := json.Unmarshal([]byte(fixture.fileJSON.Load().(string)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["access_token"] != "synthetic-new-access" || saved["refresh_token"] != "synthetic-new-refresh" ||
+		saved["id_token"] != "synthetic-new-id" || saved["account_id"] != "synthetic-account" ||
+		saved["note"] != "keep-me" || saved["disabled"] != false {
+		t.Fatalf("unexpected refreshed CPA auth file: %#v", saved)
+	}
+	mu.Lock()
+	blob := state.Credentials["target.json"]
+	mu.Unlock()
+	opened, err := openCredential("target.json", "sample@example.org", blob)
+	if err != nil || opened.RefreshToken != "synthetic-new-refresh" || opened.AccessToken != "synthetic-new-access" || opened.LastRefresh == "" {
+		t.Fatalf("rotated token not saved encrypted: %+v %v", opened, err)
+	}
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"synthetic-new-access", "synthetic-new-refresh", "synthetic-new-id", "synthetic-old-refresh"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatal("state file leaked OAuth token")
+		}
+	}
+}
+
+func TestOAuthAutoReloginInvalidTokenFailsSafely(t *testing.T) {
+	fixture := setupOAuthReloginFixture(t, http.StatusUnauthorized, `{"error":{"message":"synthetic-provider-secret","type":"invalid_request_error","code":"refresh_token_invalidated"}}`)
+	if response := startAutomation(managementRequest{Body: []byte(`{"id":"target.json","action":"relogin"}`)}); response.StatusCode != http.StatusAccepted {
+		t.Fatalf("start OAuth relogin: %d %s", response.StatusCode, response.Body)
+	}
+	status := waitForAutomation(t, "target.json")
+	if status.State != "failed" || !strings.Contains(status.Message, "刷新令牌已失效") || !strings.Contains(status.Message, "重新导入") {
+		t.Fatalf("unexpected invalid OAuth status: %+v", status)
+	}
+	if strings.Contains(status.Message, "synthetic-provider-secret") || strings.Contains(status.Message, "synthetic-old-refresh") {
+		t.Fatalf("failure status leaked credential or provider body: %+v", status)
+	}
+	if fixture.exchanges.Load() != 1 || fixture.saveCalls.Load() != 0 {
+		t.Fatalf("invalid token should not write CPA file: %d/%d", fixture.exchanges.Load(), fixture.saveCalls.Load())
+	}
+	mu.Lock()
+	blob := state.Credentials["target.json"]
+	mu.Unlock()
+	opened, err := openCredential("target.json", "sample@example.org", blob)
+	if err != nil || opened.RefreshToken != "synthetic-old-refresh" {
+		t.Fatalf("invalid refresh changed saved credential: %+v %v", opened, err)
 	}
 }
